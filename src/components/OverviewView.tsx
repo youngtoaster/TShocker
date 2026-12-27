@@ -67,9 +67,20 @@ export default function OverviewView({
     setQsEngine(server.engine);
     setQsWorldName(server.world.name);
     apiFetch<NetworkInfo>('/api/network/info').then(setNetInfo).catch(() => {});
-    apiFetch<{ available: boolean; meta: ParsedWorldMeta | null }>(`/api/servers/${server.id}/world/parsed`)
-      .then((res) => setParsedWorld(res.available ? res.meta : null))
-      .catch(() => setParsedWorld(null));
+    const fetchWorld = () => {
+      apiFetch<{ available: boolean; meta: ParsedWorldMeta | null }>(`/api/servers/${server.id}/world/parsed`)
+        .then((res) => setParsedWorld(res.available ? res.meta : null))
+        .catch(() => setParsedWorld(null));
+    };
+    fetchWorld();
+    const es = new EventSource(`/api/servers/${server.id}/logs/stream`);
+    es.addEventListener('players', () => onRefresh());
+    es.addEventListener('status', () => onRefresh());
+    es.addEventListener('world-saved', () => {
+      fetchWorld();
+      onRefresh();
+    });
+    return () => es.close();
   }, [server.id, server.engine, server.world.name]);
 
   // Live TCP port readiness check (proves the game can ACTUALLY connect!)
@@ -244,7 +255,11 @@ export default function OverviewView({
         method: 'PUT',
         body: JSON.stringify({ engine: next }),
       });
-      onNotify(`Switched engine to ${next === 'tmodloader' ? 'tModLoader' : 'TShock'}.`);
+      onNotify(
+        `Switched engine to ${
+          next === 'tmodloader' ? 'tModLoader' : next === 'vanilla' ? 'Official Terraria' : 'TShock'
+        }.`
+      );
       onRefresh();
     } catch (err: any) {
       onNotify(err.message, 'error');
@@ -630,8 +645,10 @@ export default function OverviewView({
           <p className="mt-1.5 font-display text-xl font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
             {server.playerCount} / {server.maxPlayers}
           </p>
-          <p className="mt-1 text-xs text-[#586058] dark:text-[#8b98a9] tabular-nums">
-            {server.userCount} accounts · {server.banCount} bans
+          <p className="mt-1 text-xs text-[#586058] dark:text-[#8b98a9] truncate">
+            {server.players.filter((p) => p.active).length > 0
+              ? server.players.filter((p) => p.active).map((p) => p.name).join(', ')
+              : `${server.userCount} accounts · ${server.banCount} bans`}
           </p>
         </div>
 
@@ -825,9 +842,13 @@ export default function OverviewView({
                 <p className="text-[11px] text-[#586058] dark:text-[#8b98a9]">
                   {server.engine === 'tshock'
                     ? server.ssc?.Enabled
-                      ? 'Enabled — characters saved on server'
-                      : 'Disabled — players keep local characters'
-                    : 'TShock engine only'}
+                      ? 'Enabled — native TShock SSC'
+                      : 'Disabled — local characters'
+                    : server.engine === 'tmodloader'
+                    ? server.ssc?.Enabled
+                      ? 'Enabled — Workshop SSC mod (#2961902830)'
+                      : 'Disabled — auto-installs SSC mod when enabled'
+                    : 'Not enforced by vanilla TerrariaServer.exe'}
                 </p>
               </div>
               <button
@@ -839,15 +860,24 @@ export default function OverviewView({
                   const next = !Boolean(server.ssc?.Enabled);
                   setBusy(true);
                   try {
-                    await apiFetch(`/api/servers/${server.id}/ssc`, {
-                      method: 'PUT',
-                      body: JSON.stringify({ ssc: { Enabled: next } }),
-                    });
-                    onNotify(
-                      `Server-Side Characters ${next ? 'enabled' : 'disabled'}.${
-                        server.engine === 'tshock' && server.status === 'running' ? ' Restart TShock to apply cleanly.' : ''
-                      }`
+                    const res = await apiFetch<{ mode: string; note?: string; modName?: string }>(
+                      `/api/servers/${server.id}/ssc/toggle`,
+                      {
+                        method: 'POST',
+                        body: JSON.stringify({ enabled: next }),
+                      }
                     );
+                    if (res.mode === 'tml-mod-installing') {
+                      onNotify('Installing "SSC - Server Side Character" mod (#2961902830) — watch progress below.');
+                    } else if (res.mode === 'vanilla-unsupported' && res.note) {
+                      onNotify(res.note, 'error');
+                    } else {
+                      onNotify(
+                        `Server-Side Characters ${next ? 'enabled' : 'disabled'}${
+                          res.modName ? ` (${res.modName})` : ''
+                        }.${server.status === 'running' ? ' Restart server to apply cleanly.' : ''}`
+                      );
+                    }
                     onRefresh();
                   } catch (err: any) {
                     onNotify(err.message, 'error');

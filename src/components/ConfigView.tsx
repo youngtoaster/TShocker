@@ -319,27 +319,65 @@ export default function ConfigView({ server, onRefresh, onNotify }: ConfigViewPr
                 Server-side characters (SSC)
               </h2>
               <p className="text-xs text-[#586058] dark:text-[#8b98a9]">
-                Stores player inventories, health, mana, and stats inside TShock&apos;s server database instead of on each player&apos;s PC. Writes to <code className="font-mono">sscconfig.json</code>.
+                {server.engine === 'tshock' ? (
+                  <>Stores player inventories, health, mana, and stats inside TShock&apos;s server database instead of on each player&apos;s PC. Writes to <code className="font-mono">sscconfig.json</code>.</>
+                ) : server.engine === 'tmodloader' ? (
+                  <>Uses the Steam Workshop mod <code className="font-mono">SSC - Server Side Character</code> (#2961902830). Enabling SSC toggles it in <code className="font-mono">Mods/enabled.json</code> and installs it automatically if missing.</>
+                ) : (
+                  <>Official Vanilla <code className="font-mono">TerrariaServer.exe</code> has no built-in SSC protocol enforcement. Your preference is saved, but switch to TShock (native) or tModLoader (mod #2961902830) for real server-side characters.</>
+                )}
               </p>
             </div>
             <div className="flex items-center gap-3">
               <button
                 type="button"
-                onClick={() => openExternalUrl('https://tshock.readme.io/docs/server-side-character-config')}
+                onClick={() =>
+                  openExternalUrl(
+                    server.engine === 'tmodloader'
+                      ? 'https://steamcommunity.com/sharedfiles/filedetails/?id=2961902830'
+                      : 'https://tshock.readme.io/docs/server-side-character-config'
+                  )
+                }
                 className="inline-flex items-center gap-1 text-xs text-[#586058] dark:text-[#8b98a9] hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
-                Docs
+                {server.engine === 'tmodloader' ? 'Workshop mod' : 'Docs'}
               </button>
               <button
                 type="button"
                 role="switch"
                 aria-checked={Boolean(ssc.Enabled)}
-                onClick={() => {
-                  setIsDirty(true);
-                  setSsc((prev) => ({ ...prev, Enabled: !Boolean(prev.Enabled) }));
+                disabled={saving}
+                onClick={async () => {
+                  const next = !Boolean(ssc.Enabled);
+                  setSaving(true);
+                  try {
+                    const res = await apiFetch<{ mode: string; note?: string; modName?: string }>(
+                      `/api/servers/${server.id}/ssc/toggle`,
+                      {
+                        method: 'POST',
+                        body: JSON.stringify({ enabled: next }),
+                      }
+                    );
+                    setSsc((prev) => ({ ...prev, Enabled: next }));
+                    setIsDirty(false);
+                    if (res.mode === 'tml-mod-installing') {
+                      onNotify('Installing "SSC - Server Side Character" mod (#2961902830) — watch progress below.');
+                    } else if (res.mode === 'vanilla-unsupported' && res.note) {
+                      onNotify(res.note, 'error');
+                    } else {
+                      onNotify(
+                        `Server-Side Characters ${next ? 'enabled' : 'disabled'}${res.modName ? ` (${res.modName})` : ''}.`
+                      );
+                    }
+                    onRefresh();
+                  } catch (err: any) {
+                    onNotify(err.message, 'error');
+                  } finally {
+                    setSaving(false);
+                  }
                 }}
-                className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${
+                className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer transition-colors disabled:opacity-50 ${
                   ssc.Enabled
                     ? 'border-emerald-500/50 bg-emerald-600 text-white'
                     : 'border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#586058] dark:text-[#8b98a9]'

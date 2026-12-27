@@ -302,6 +302,59 @@ class ProcessManager extends EventEmitter {
             }, 800);
           }
         }
+        const sourceLabel = engine === 'tshock' ? 'TShock' : engine === 'vanilla' ? 'Terraria' : 'tModLoader';
+        // Parse REAL live player join/leave & world events across ALL 3 engines
+        const joinMatch = line.match(/^(?:.+?:\s*)?([^:<>]{1,24}?)\s+has joined\.?$/i);
+        if (joinMatch) {
+          const pName = joinMatch[1].trim();
+          if (pName && !/^server$/i.test(pName) && !server.players.some((p) => p.name.toLowerCase() === pName.toLowerCase())) {
+            const nextId = server.players.reduce((m, p) => Math.max(m, p.id), 0) + 1;
+            server.players.push({
+              id: nextId,
+              name: pName,
+              ip: '',
+              uuid: '',
+              group: 'default',
+              accountName: pName,
+              active: true,
+              state: 10,
+              team: 0,
+              mute: false,
+              tileX: 0,
+              tileY: 0,
+              registered: new Date().toISOString(),
+            });
+            this.emit('players', { serverId: server.id, players: server.players });
+          }
+        }
+        const leaveMatch = line.match(/^(?:.+?:\s*)?([^:<>]{1,24}?)\s+has left\.?$/i);
+        if (leaveMatch) {
+          const pName = leaveMatch[1].trim().toLowerCase();
+          const before = server.players.length;
+          server.players = server.players.filter((p) => p.name.toLowerCase() !== pName);
+          if (server.players.length !== before) {
+            this.emit('players', { serverId: server.id, players: server.players });
+          }
+        }
+        if (/world saved|saved world|save complete/i.test(line)) {
+          server.world.lastSavedAt = new Date().toISOString();
+          this.emit('world-saved', { serverId: server.id, ts: server.world.lastSavedAt });
+        }
+        if (/blood moon is rising/i.test(line)) {
+          server.world.bloodMoon = true;
+          server.world.dayTime = false;
+        }
+        if (/solar eclipse is happening/i.test(line)) {
+          server.world.eclipse = true;
+          server.world.dayTime = true;
+        }
+        if (/ancient spirits of light and dark/i.test(line)) {
+          server.world.hardmode = true;
+        }
+        if (/meteorite has landed/i.test(line)) {
+          server.world.meteorsDropped += 1;
+        }
+
         const level = isErr || /error|exception|fatal|crash/i.test(line) ? 'error' : /warn/i.test(line) ? 'warn' : 'info';
         const isProgressLine = /^\d+\.\d+%\s*-\s*.+-\s*\d+\.\d+%$/.test(line);
         if (isProgressLine && server.logs.length > 0) {
@@ -328,8 +381,10 @@ class ProcessManager extends EventEmitter {
       proc.status = 'crashed';
       this.lastStatus.set(server.id, 'crashed');
       server.status = 'stopped';
+      server.players = [];
       server.addLog('error', 'Process', `Failed to start server process: ${err.message}`);
       this.procs.delete(server.id);
+      this.emit('players', { serverId: server.id, players: [] });
       this.emit('status', { serverId: server.id, status: 'crashed', pid: null, engine });
     });
 
@@ -339,6 +394,8 @@ class ProcessManager extends EventEmitter {
       const nextStatus: RuntimeStatus = wasCrashed ? 'crashed' : wasStopping || code === 0 ? 'stopped' : 'crashed';
       this.lastStatus.set(server.id, nextStatus);
       server.status = 'stopped';
+      server.players = [];
+      this.emit('players', { serverId: server.id, players: [] });
       server.addLog(
         nextStatus === 'crashed' ? 'error' : 'warn',
         'Process',
@@ -350,7 +407,7 @@ class ProcessManager extends EventEmitter {
       this.emit('status', { serverId: server.id, status: nextStatus, pid: null, engine });
     });
 
-    return { ok: true, pid: child.pid };
+      return { ok: true, pid: child.pid };
   }
 
   async waitForPortReady(serverId: string, port: number, timeoutMs = 90000): Promise<{

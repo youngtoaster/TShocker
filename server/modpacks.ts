@@ -141,6 +141,107 @@ async function fetchCollectionChildren(collectionIds: string[]): Promise<Map<str
 const catalogCache = new Map<string, { at: number; items: OnlineModpack[] }>();
 const CATALOG_TTL_MS = 1000 * 60 * 8;
 
+export const TML_SSC_MOD_ID = '2961902830'; // "SSC - Server Side Character" on Steam Workshop
+
+export async function installSingleWorkshopModJob(
+  server: ServerInstance,
+  workshopId: string,
+  title: string
+): Promise<{ jobId: string }> {
+  const job = jobManager.create('modpack-install', `Install mod: ${title}`, {
+    modId: workshopId,
+    serverId: server.id,
+  });
+
+  (async () => {
+    try {
+      const modsDir = path.join(getServerDir(server.id), 'Mods');
+      fs.mkdirSync(modsDir, { recursive: true });
+      const wsDirs = [
+        ...findLocalSteamWorkshopModDirs(),
+        path.join(getSteamCmdDir(), 'steamapps', 'workshop', 'content', TMODLOADER_APP_ID),
+      ];
+
+      let found: string | null = null;
+      for (const ws of wsDirs) {
+        const cand = findNewestTmodInDir(path.join(ws, workshopId));
+        if (cand) {
+          found = cand;
+          break;
+        }
+      }
+
+      if (!found) {
+        const steamCmdExe = await ensureSteamCmd(job.log, job.update, job.signal);
+        job.update({ phase: `Downloading ${title} via SteamCMD...`, percent: 35, currentItem: title });
+        await runSteamCmdSilent(
+          steamCmdExe,
+          ['+login', 'anonymous', '+workshop_download_item', TMODLOADER_APP_ID, workshopId, '+quit'],
+          (l) => {
+            if (/downloading|success|error|failed/i.test(l)) job.log(`[SteamCMD] ${l}`);
+          },
+          job.signal
+        );
+        const steamCmdWs = path.join(getSteamCmdDir(), 'steamapps', 'workshop', 'content', TMODLOADER_APP_ID);
+        found = findNewestTmodInDir(path.join(steamCmdWs, workshopId));
+      }
+
+      if (!found) {
+        throw new Error(`Could not download Workshop mod #${workshopId} (${title}).`);
+      }
+
+      const fileName = path.basename(found);
+      fs.copyFileSync(found, path.join(modsDir, fileName));
+      const modName = fileName.replace(/\.tmod$/i, '');
+
+      const enabledPath = path.join(modsDir, 'enabled.json');
+      let enabled: string[] = [];
+      try {
+        if (fs.existsSync(enabledPath)) {
+          const parsed = JSON.parse(fs.readFileSync(enabledPath, 'utf8'));
+          if (Array.isArray(parsed)) enabled = parsed.map(String);
+        }
+      } catch {}
+      if (!enabled.includes(modName)) enabled.push(modName);
+      fs.writeFileSync(enabledPath, JSON.stringify(enabled, null, 2), 'utf8');
+
+      server.ssc.Enabled = true;
+      server.addLog('info', 'SSC', `Installed & enabled tModLoader SSC mod (${fileName}). Restart server to apply.`);
+      job.done(`Installed & enabled ${title} (${fileName}).`, { fileName, modName });
+    } catch (err) {
+      job.fail(err);
+    }
+  })();
+
+  return { jobId: job.id };
+}
+
+export function toggleInstalledTmlSscMod(serverId: string, enable: boolean): { found: boolean; modName: string | null } {
+  const modsDir = path.join(getServerDir(serverId), 'Mods');
+  fs.mkdirSync(modsDir, { recursive: true });
+  let files: string[] = [];
+  try { files = fs.readdirSync(modsDir).filter((f) => f.toLowerCase().endsWith('.tmod')); } catch {}
+  const sscFile = files.find((f) => /ssc|serversidechar/i.test(f));
+  if (!sscFile) return { found: false, modName: null };
+
+  const modName = sscFile.replace(/\.tmod$/i, '');
+  const enabledPath = path.join(modsDir, 'enabled.json');
+  let enabled: string[] = [];
+  try {
+    if (fs.existsSync(enabledPath)) {
+      const parsed = JSON.parse(fs.readFileSync(enabledPath, 'utf8'));
+      if (Array.isArray(parsed)) enabled = parsed.map(String);
+    }
+  } catch {}
+  if (enable) {
+    if (!enabled.includes(modName)) enabled.push(modName);
+  } else {
+    enabled = enabled.filter((m) => m !== modName);
+  }
+  fs.writeFileSync(enabledPath, JSON.stringify(enabled, null, 2), 'utf8');
+  return { found: true, modName };
+}
+
 export async function searchOnlineModpacks(opts: {
   query?: string;
   sort?: 'toprated' | 'trend' | 'mostrecent';

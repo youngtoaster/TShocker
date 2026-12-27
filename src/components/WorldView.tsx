@@ -80,6 +80,14 @@ export default function WorldView({ server, onRefresh, onNotify }: WorldViewProp
   useEffect(() => {
     setWorldNameInput(server.world.name);
     loadWorldData();
+    // Auto-refresh live .wld map whenever server saves the world or players join/leave
+    const es = new EventSource(`/api/servers/${server.id}/logs/stream`);
+    es.addEventListener('world-saved', () => {
+      loadWorldData();
+      setMapNonce((n) => n + 1);
+    });
+    es.addEventListener('players', () => onRefresh());
+    return () => es.close();
   }, [server.id]);
 
   const act = async (action: string, value?: unknown, msg?: string) => {
@@ -352,9 +360,13 @@ export default function WorldView({ server, onRefresh, onNotify }: WorldViewProp
         onModeChange={setMapMode}
         onImportWorld={handleImportWorld}
         mapRefreshNonce={mapNonce}
-        onForceRefreshMap={() => {
-          loadWorldData();
+        onForceRefreshMap={async () => {
+          try {
+            await apiFetch(`/api/servers/${server.id}/world/save-and-refresh`, { method: 'POST' });
+          } catch {}
+          await loadWorldData();
           setMapNonce((n) => n + 1);
+          onNotify('Refreshed live map from .wld on disk.');
         }}
         onSelectRegionBounds={({ x1, y1, x2, y2 }) => {
           setRegX1(String(x1));

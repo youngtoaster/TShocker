@@ -26,10 +26,13 @@ import {
   findLocalSteamWorkshopModDirs,
   getModpackDetails,
   getSteamCmdExe,
+  installSingleWorkshopModJob,
   readInstalledModpacks,
   repairServerModsFromCache,
   searchOnlineModpacks,
   startInstallOrUpdateModpackJob,
+  TML_SSC_MOD_ID,
+  toggleInstalledTmlSscMod,
   writeInstalledModpacks,
 } from './modpacks.ts';
 
@@ -112,15 +115,27 @@ export function createDesktopRoutes() {
       if (evt.serverId !== serverId) return;
       res.write(`event: status\ndata: ${JSON.stringify(evt)}\n\n`);
     };
+    const onPlayers = (evt: { serverId: string; players: unknown[] }) => {
+      if (evt.serverId !== serverId) return;
+      res.write(`event: players\ndata: ${JSON.stringify(evt)}\n\n`);
+    };
+    const onWorldSaved = (evt: { serverId: string; ts: string }) => {
+      if (evt.serverId !== serverId) return;
+      res.write(`event: world-saved\ndata: ${JSON.stringify(evt)}\n\n`);
+    };
 
     processManager.on('log', onLog);
     processManager.on('status', onStatus);
+    processManager.on('players', onPlayers);
+    processManager.on('world-saved', onWorldSaved);
     const ping = setInterval(() => res.write(': ping\n\n'), 15000);
 
     req.on('close', () => {
       clearInterval(ping);
       processManager.off('log', onLog);
       processManager.off('status', onStatus);
+      processManager.off('players', onPlayers);
+      processManager.off('world-saved', onWorldSaved);
     });
   });
 
@@ -672,6 +687,74 @@ export function createDesktopRoutes() {
     } catch (err: any) {
       return res.status(400).json({ error: err.message });
     }
+  });
+
+  // --- Cross-engine Server-Side Characters (SSC) toggle ---
+  router.post('/servers/:id/ssc/toggle', async (req, res) => {
+    const server = appStore.servers.get(String(req.params.id));
+    if (!server) return res.status(404).json({ error: 'Server not found.' });
+    const enable = typeof req.body?.enabled === 'boolean' ? req.body.enabled : !Boolean(server.ssc.Enabled);
+
+    if (server.engine === 'tshock') {
+      server.ssc.Enabled = enable;
+      try {
+        const tshockDir = path.join(getServerDir(server.id), 'tshock');
+        fs.mkdirSync(tshockDir, { recursive: true });
+        fs.writeFileSync(path.join(tshockDir, 'sscconfig.json'), JSON.stringify({ Settings: server.ssc }, null, 2), 'utf8');
+      } catch {}
+      if (processManager.isRunning(server.id)) processManager.sendCommand(server, 'reload');
+      server.addLog('info', 'SSC', `TShock SSC ${enable ? 'enabled' : 'disabled'} (sscconfig.json updated).`);
+      appStore.saveNow();
+      return res.json({ ok: true, mode: 'native-tshock', enabled: enable, ssc: server.ssc });
+    }
+
+    if (server.engine === 'tmodloader') {
+      const toggled = toggleInstalledTmlSscMod(server.id, enable);
+      if (toggled.found) {
+        server.ssc.Enabled = enable;
+        server.addLog('info', 'SSC', `tModLoader SSC mod (${toggled.modName}) ${enable ? 'enabled' : 'disabled'} in enabled.json.`);
+        appStore.saveNow();
+        return res.json({ ok: true, mode: 'tml-mod', enabled: enable, modName: toggled.modName, ssc: server.ssc });
+      }
+      if (enable) {
+        // Install real SSC mod from Steam Workshop (#2961902830)
+        const { jobId } = await installSingleWorkshopModJob(server, TML_SSC_MOD_ID, 'SSC - Server Side Character');
+        appStore.saveNow();
+        return res.status(202).json({ ok: true, mode: 'tml-mod-installing', jobId, workshopId: TML_SSC_MOD_ID, enabled: true });
+      }
+      server.ssc.Enabled = false;
+      appStore.saveNow();
+      return res.json({ ok: true, mode: 'tml-mod', enabled: false, ssc: server.ssc });
+    }
+
+    // Official Vanilla TerrariaServer.exe has no built-in SSC protocol support — store preference honestly
+    server.ssc.Enabled = enable;
+    server.addLog(
+      'warn',
+      'SSC',
+      enable
+        ? 'SSC preference saved. Note: Official Vanilla TerrariaServer.exe does not enforce SSC natively — use TShock or tModLoader for real server-side characters.'
+        : 'SSC preference disabled.'
+    );
+    appStore.saveNow();
+    return res.json({
+      ok: true,
+      mode: 'vanilla-unsupported',
+      enabled: enable,
+      note: 'Official Vanilla TerrariaServer.exe has no native SSC enforcement. Switch to TShock (native) or tModLoader (auto-installs SSC mod #2961902830) for real server-side characters.',
+      ssc: server.ssc,
+    });
+  });
+
+  // --- Save world & trigger live .wld map refresh ---
+  router.post('/servers/:id/world/save-and-refresh', async (req, res) => {
+    const server = appStore.servers.get(String(req.params.id));
+    if (!server) return res.status(404).json({ error: 'Server not found.' });
+    if (processManager.isRunning(server.id)) {
+      processManager.sendCommand(server, 'save');
+      await new Promise((r) => setTimeout(r, 1800));
+    }
+    res.json({ ok: true, savedAt: new Date().toISOString() });
   });
 
   // --- Local ServerPlugins .dll scanner ---
