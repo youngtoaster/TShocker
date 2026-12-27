@@ -66,10 +66,8 @@ export default function App() {
   });
   const [mobileOpen, setMobileOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
-  const [pollIntervalMs, setPollIntervalMs] = useState<number>(() => {
-    const saved = Number(localStorage.getItem('tshocker_poll_ms') || '5000');
-    return [0, 3000, 5000, 10000].includes(saved) ? saved : 5000;
-  });
+  const [liveConnected, setLiveConnected] = useState(false);
+  const sseRefreshTimerRef = useRef<number | null>(null);
 
   const [authStatus, setAuthStatus] = useState<StudioAuthStatus | null>(null);
   const [studioUser, setStudioUser] = useState<{ username: string; role: 'owner' | 'admin' } | null>(null);
@@ -106,10 +104,6 @@ export default function App() {
     document.documentElement.classList.toggle('dark', dark);
     localStorage.setItem('tshocker_theme', dark ? 'dark' : 'light');
   }, [dark]);
-
-  useEffect(() => {
-    localStorage.setItem('tshocker_poll_ms', String(pollIntervalMs));
-  }, [pollIntervalMs]);
 
   const notify = useCallback((msg: string, type: 'success' | 'error' = 'success') => {
     setToast({ msg, type });
@@ -236,23 +230,75 @@ export default function App() {
     return () => clearInterval(timer);
   }, [studioUser, refreshUpdates]);
 
-  // Live polling for server state
+  // Real-time Server-Sent Events (SSE) stream for active server (no polling dropdown needed)
   useEffect(() => {
-    if (!studioUser || !pollIntervalMs || !selectedId) return;
-    const timer = setInterval(async () => {
-      try {
-        if (activeServer?.mode === 'remote' && activeServer.remoteUrl) {
+    if (!studioUser || !selectedId) return;
+    const isRemote = activeServer?.mode === 'remote' && Boolean(activeServer.remoteUrl);
+    if (isRemote) {
+      setLiveConnected(false);
+      const timer = setInterval(async () => {
+        try {
           const syncRes = await apiFetch<{ server: ServerDetail }>(`/api/servers/${selectedId}/remote-sync`, {
             method: 'POST',
           });
           setActiveServer(syncRes.server);
-        } else {
-          await refreshAll(selectedId, true);
+          setLiveConnected(true);
+        } catch {
+          setLiveConnected(false);
+        }
+      }, 5000);
+      return () => clearInterval(timer);
+    }
+
+    const scheduleRefresh = (delayMs = 500) => {
+      if (sseRefreshTimerRef.current !== null) return;
+      sseRefreshTimerRef.current = window.setTimeout(() => {
+        sseRefreshTimerRef.current = null;
+        refreshAll(selectedId, true);
+      }, delayMs);
+    };
+
+    const es = new EventSource(`/api/servers/${selectedId}/logs/stream`);
+    es.onopen = () => setLiveConnected(true);
+    es.onerror = () => setLiveConnected(false);
+
+    es.addEventListener('status', () => {
+      setLiveConnected(true);
+      refreshAll(selectedId, true);
+    });
+    es.addEventListener('players', (e) => {
+      setLiveConnected(true);
+      try {
+        const data = JSON.parse((e as MessageEvent).data);
+        if (Array.isArray(data.players)) {
+          const activeCount = data.players.filter((p: any) => p?.active).length;
+          setActiveServer((prev) =>
+            prev && prev.id === selectedId ? { ...prev, players: data.players, playerCount: activeCount } : prev
+          );
+          setServers((prev) =>
+            prev.map((s) => (s.id === selectedId ? { ...s, playerCount: activeCount } : s))
+          );
         }
       } catch {}
-    }, pollIntervalMs);
-    return () => clearInterval(timer);
-  }, [studioUser, pollIntervalMs, selectedId, activeServer?.mode, activeServer?.remoteUrl, refreshAll]);
+    });
+    es.addEventListener('world-saved', () => {
+      setLiveConnected(true);
+      scheduleRefresh(250);
+    });
+    es.addEventListener('log', () => {
+      setLiveConnected(true);
+      scheduleRefresh(1200);
+    });
+
+    return () => {
+      es.close();
+      setLiveConnected(false);
+      if (sseRefreshTimerRef.current !== null) {
+        window.clearTimeout(sseRefreshTimerRef.current);
+        sseRefreshTimerRef.current = null;
+      }
+    };
+  }, [studioUser, selectedId, activeServer?.mode, activeServer?.remoteUrl, refreshAll]);
 
   const handleInstallAppUpdate = useCallback(async (installerPath: string) => {
     if (!window.tshockerDesktop?.installAppUpdate) {
@@ -429,7 +475,7 @@ export default function App() {
               TShocker
             </span>
             <span className="font-mono text-[10px] text-[#586058] dark:text-[#6f7e91]">
-              v{meta?.appVersion || '7.5.0'}
+              v{meta?.appVersion || '7.5.1'}
             </span>
           </div>
         </div>
@@ -467,7 +513,7 @@ export default function App() {
         >
           {servers.map((s) => (
             <option key={s.id} value={s.id}>
-              {s.name} ({s.engine === 'tmodloader' ? 'modded' : 'tshock'} :{s.port})
+              {s.name} ({s.engine === 'tmodloader' ? 'modded' : s.engine === 'vanilla' ? 'official' : 'tshock'} :{s.port})
             </option>
           ))}
         </select>
@@ -638,20 +684,20 @@ export default function App() {
                 </button>
               );
             })()}
-            <label className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-xs text-[#586058] dark:text-[#8b98a9]">
-              <RefreshCw className={`w-3.5 h-3.5 ${pollIntervalMs > 0 ? 'text-emerald-500' : ''}`} />
-              <select
-                value={pollIntervalMs}
-                onChange={(e) => setPollIntervalMs(Number(e.target.value))}
-                className="bg-transparent text-[#151b17] dark:text-[#e8edf3] font-mono text-xs focus:outline-none cursor-pointer"
-                aria-label="Auto-refresh interval"
-              >
-                <option value={0}>Poll off</option>
-                <option value={3000}>3s</option>
-                <option value={5000}>5s</option>
-                <option value={10000}>10s</option>
-              </select>
-            </label>
+            <button
+              type="button"
+              onClick={() => refreshAll(selectedId, false)}
+              className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-xs text-[#151b17] dark:text-[#e8edf3] hover:bg-[#eae6dd] dark:hover:bg-white/5 cursor-pointer whitespace-nowrap"
+              title={liveConnected ? 'Connected to real-time server stream. Click to sync now.' : 'Reconnecting to live stream... Click to sync now.'}
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  liveConnected ? 'bg-emerald-500' : 'bg-amber-500'
+                }`}
+              />
+              <span className="font-mono text-[11px]">{liveConnected ? 'Live' : 'Syncing'}</span>
+              <RefreshCw className="w-3 h-3 text-[#586058] dark:text-[#8b98a9]" />
+            </button>
             <button
               onClick={() => setShowNewModal(true)}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-emerald-700 hover:bg-emerald-600 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
@@ -706,7 +752,6 @@ export default function App() {
               {activeTab === 'console' && (
                 <ConsoleView
                   server={activeServer}
-                  pollIntervalMs={pollIntervalMs}
                   onRefresh={() => refreshAll()}
                   onNotify={notify}
                 />

@@ -71,6 +71,7 @@ export function createDesktopRoutes() {
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders?.();
+    res.write(': connected\n\n');
 
     const send = (jobs: unknown) => {
       res.write(`data: ${JSON.stringify(jobs)}\n\n`);
@@ -106,6 +107,7 @@ export function createDesktopRoutes() {
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders?.();
+    res.write(': connected\n\n');
 
     const onLog = (evt: { serverId: string; level: string; line: string; ts: string }) => {
       if (evt.serverId !== serverId) return;

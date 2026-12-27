@@ -5,7 +5,6 @@ import { apiFetch, downloadTextFile } from '../lib/api';
 
 interface ConsoleViewProps {
   server: ServerDetail;
-  pollIntervalMs: number;
   onRefresh: () => void;
   onNotify: (msg: string, type?: 'success' | 'error') => void;
 }
@@ -39,7 +38,7 @@ const TML_QUICK_COMMANDS = [
   'settle',
 ];
 
-export default function ConsoleView({ server, pollIntervalMs, onRefresh, onNotify }: ConsoleViewProps) {
+export default function ConsoleView({ server, onRefresh, onNotify }: ConsoleViewProps) {
   const [command, setCommand] = useState('');
   const [history, setHistory] = useState<string[]>([]);
   const [historyIdx, setHistoryIdx] = useState(-1);
@@ -178,7 +177,7 @@ export default function ConsoleView({ server, pollIntervalMs, onRefresh, onNotif
               </span>
             )}
             <span className="font-mono text-xs text-[#586058] dark:text-[#6f7e91]">
-              {pollIntervalMs > 0 ? `· Sync ${pollIntervalMs / 1000}s` : '· Manual sync'}
+              {server.mode === 'remote' ? '· Remote sync' : '· Real-time stream'}
             </span>
           </p>
         </div>

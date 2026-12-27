@@ -3,6 +3,7 @@
 
 @layer base {
   :root {
+    color-scheme: light;
     --font-display: "Chakra Petch", ui-sans-serif, system-ui, sans-serif;
     --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
     --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -21,6 +22,7 @@
   }
 
   .dark {
+    color-scheme: dark;
     /* Obsidian Sanctuary (Dark) — quiet graphite-slate ramp */
     --t-bg: #0d1117;
     --t-surface: #131922;
