@@ -311,7 +311,8 @@ function parseWorldHeader(r: BinaryReader, version: number) {
   if (version >= 249 && r.bool()) specialSeeds.push('Remix');
   if (version >= 266 && r.bool()) specialSeeds.push('No Traps');
   if (version >= 267 && r.bool()) specialSeeds.push('Zenith (Getfixedboi)');
-
+  // Terraria 1.4.5+ (version >= 290) added extra world seed flags before creationTime/spawn
+  const savedAfterZenith = r.offset;
   if (version >= 141) r.skip(8); // creationTime
   r.skip(1); // moonType
   r.skip(12); // treeX[3]
@@ -320,8 +321,43 @@ function parseWorldHeader(r: BinaryReader, version: number) {
   r.skip(16); // caveBackStyle[4]
   r.skip(12); // ice/jungle/hell back styles
 
-  const spawnTileX = r.i32();
-  const spawnTileY = r.i32();
+  let spawnTileX = r.i32();
+  let spawnTileY = r.i32();
+  // If future/1.4.5+ extra seed bytes shifted spawnTileX/Y, resync directly from header block
+  if (
+    maxTilesX > 0 &&
+    (spawnTileX <= 0 || spawnTileX >= maxTilesX || spawnTileY <= 0 || spawnTileY >= maxTilesY)
+  ) {
+    let found = -1;
+    const scanStart = Math.max(savedAfterZenith, 200);
+    const scanEnd = Math.min(r.buf.length - 40, scanStart + 240);
+    for (let off = scanStart; off < scanEnd; off++) {
+      const sx = r.buf.readInt32LE(off);
+      const sy = r.buf.readInt32LE(off + 4);
+      const surf = r.buf.readDoubleLE(off + 8);
+      const rock = r.buf.readDoubleLE(off + 16);
+      if (
+        sx > maxTilesX * 0.1 &&
+        sx < maxTilesX * 0.9 &&
+        sy > 40 &&
+        sy < maxTilesY * 0.9 &&
+        Number.isFinite(surf) &&
+        surf > 40 &&
+        surf < maxTilesY &&
+        Number.isFinite(rock) &&
+        rock > surf &&
+        rock < maxTilesY
+      ) {
+        found = off;
+        break;
+      }
+    }
+    if (found >= 0) {
+      r.offset = found;
+      spawnTileX = r.i32();
+      spawnTileY = r.i32();
+    }
+  }
   const worldSurface = r.f64();
   const rockLayer = r.f64();
   const time = r.f64();
@@ -505,10 +541,20 @@ export function parseTerrariaWorld(
   const r = new BinaryReader(buf);
   const { version, revision, pointers, frameImportant } = parseHeaderAndFrameBits(r);
 
-  if (pointers.length >= 2 && pointers[1] > 0) {
-    r.offset = pointers[1];
+  if (pointers.length >= 1 && pointers[0] > 0) {
+    r.offset = pointers[0];
   }
   const h = parseWorldHeader(r, version);
+
+  // Sanity guard against future format changes producing binary garbage in UI strings
+  const safeName =
+    h.name && h.name.length <= 64 && /^[\x20-\x7e\u00a0-\u024f]+$/.test(h.name)
+      ? h.name
+      : filePath.split(/[\\/]/).pop()?.replace(/\.wld$/i, '') || 'World';
+  const safeSeed =
+    h.seed && h.seed.length <= 64 && /^[\x20-\x7e]+$/.test(h.seed) ? h.seed : '';
+  const safeMaxX = h.maxTilesX >= 100 && h.maxTilesX <= 20000 ? h.maxTilesX : 8400;
+  const safeMaxY = h.maxTilesY >= 100 && h.maxTilesY <= 10000 ? h.maxTilesY : 2400;
 
   const meta: ParsedWorldMeta = {
     filePath,
@@ -518,6 +564,10 @@ export function parseTerrariaWorld(
     version,
     revision,
     ...h,
+    name: safeName,
+    seed: safeSeed,
+    maxTilesX: safeMaxX,
+    maxTilesY: safeMaxY,
     tileCountSampled: 0,
   };
 
@@ -525,8 +575,8 @@ export function parseTerrariaWorld(
     return { meta };
   }
 
-  const maxX = Math.max(1, h.maxTilesX);
-  const maxY = Math.max(1, h.maxTilesY);
+  const maxX = Math.max(1, safeMaxX);
+  const maxY = Math.max(1, safeMaxY);
   const outW = Math.min(maxW, maxX);
   const outH = Math.min(maxH, maxY);
   const rgb = new Uint8Array(outW * outH * 3);
@@ -577,9 +627,9 @@ export function parseTerrariaWorld(
     }
   }
 
-  // Seek directly to exact Tile Data section pointer (handles 1.4.4 & 1.4.5+ safely!)
-  if (pointers.length >= 3 && pointers[2] > 0 && pointers[2] < buf.length) {
-    r.offset = pointers[2];
+  // Seek directly to exact Tile Data section pointer (pointers[1] in Terraria .wld format!)
+  if (pointers.length >= 2 && pointers[1] > 0 && pointers[1] < buf.length) {
+    r.offset = pointers[1];
     const xScale = outW / maxX;
     const yScale = outH / maxY;
     let sampled = 0;
@@ -633,7 +683,7 @@ export function parseTerrariaWorld(
           if ((b3 & 0x80) !== 0) isShimmer = true;
         }
 
-        if ((b2 & 0x40) !== 0) {
+        if ((b3 & 0x40) !== 0) {
           wallType |= r.u8() << 8;
         }
 
