@@ -412,31 +412,61 @@ export default function OverviewView({
         </div>
       )}
 
-      {server.runtimeStatus === 'crashed' && (
-        <div className="rounded-xl border border-rose-500/40 bg-rose-50 dark:bg-rose-950/35 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs text-rose-900 dark:text-rose-200">
-          <span>
-            <strong>Server crashed while loading.</strong> Open the Console tab to inspect the error
-            {server.engine === 'tmodloader' ? ', or click Repair mod versions to update any outdated 1.4.3 mods to 1.4.4.' : '.'}
-          </span>
-          <div className="flex items-center gap-2">
-            {server.engine === 'tmodloader' && (
+      {server.runtimeStatus === 'crashed' && (() => {
+        const packetCrash = server.logs.some((l) => /maximum packet length exceeded/i.test(l.message));
+        const hasRemnants = server.logs.some((l) => /Remnants\.Content\.World/i.test(l.message));
+        return (
+          <div className="rounded-xl border border-rose-500/40 bg-rose-50 dark:bg-rose-950/35 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs text-rose-900 dark:text-rose-200">
+            <span className="max-w-2xl">
+              {packetCrash ? (
+                <>
+                  <strong>Worldgen hit Terraria&apos;s 65KB dedicated-server packet limit</strong>
+                  {hasRemnants ? ' inside Remnants (StructureHelper Jungle Pyramid)' : ''}. Either generate the world in tModLoader Singleplayer and click <strong>Import .wld</strong> (auto-imports <code>.twld</code>), or disable Remnants temporarily in <strong>Modpacks → Local mods</strong>.
+                </>
+              ) : (
+                <>
+                  <strong>Server crashed while loading.</strong> Open the Console tab to inspect the error
+                  {server.engine === 'tmodloader' ? ', or repair outdated mod versions.' : '.'}
+                </>
+              )}
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {packetCrash ? (
+                <>
+                  <button
+                    onClick={() => onNavigate('world')}
+                    className="px-3 py-1.5 rounded-md font-medium bg-emerald-700 hover:bg-emerald-600 text-white cursor-pointer"
+                  >
+                    Import .wld + .twld
+                  </button>
+                  <button
+                    onClick={() => onNavigate('modpacks')}
+                    className="px-3 py-1.5 rounded-md font-medium bg-amber-600 hover:bg-amber-500 text-white cursor-pointer"
+                  >
+                    Manage mods
+                  </button>
+                </>
+              ) : (
+                server.engine === 'tmodloader' && (
+                  <button
+                    onClick={handleRepairMods}
+                    disabled={busy}
+                    className="px-3 py-1.5 rounded-md font-medium bg-amber-600 hover:bg-amber-500 text-white cursor-pointer"
+                  >
+                    Repair mod versions
+                  </button>
+                )
+              )}
               <button
-                onClick={handleRepairMods}
-                disabled={busy}
-                className="px-3 py-1.5 rounded-md font-medium bg-amber-600 hover:bg-amber-500 text-white cursor-pointer"
+                onClick={() => onNavigate('console')}
+                className="px-3 py-1.5 rounded-md font-medium border border-rose-500/40 cursor-pointer"
               >
-                Repair mod versions
+                Open console
               </button>
-            )}
-            <button
-              onClick={() => onNavigate('console')}
-              className="px-3 py-1.5 rounded-md font-medium border border-rose-500/40 cursor-pointer"
-            >
-              Open console
-            </button>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Join Addresses & Browser Access Strip */}
       <div className="grid grid-cols-1 md:grid-cols-3 rounded-xl border border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7] dark:bg-[#131922] divide-y md:divide-y-0 md:divide-x divide-[#d6d0c4] dark:divide-white/10">

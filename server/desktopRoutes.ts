@@ -246,16 +246,40 @@ export function createDesktopRoutes() {
     const serverDir = getServerDir(server.id);
     const modsDir = path.join(serverDir, 'Mods');
     let localTmods: string[] = [];
+    let enabledMods: string[] = [];
     try {
-      localTmods = fs.readdirSync(modsDir).filter((f) => f.toLowerCase().endsWith('.tmod'));
+      localTmods = fs.readdirSync(modsDir).filter((f) => f.toLowerCase().endsWith('.tmod')).sort();
+    } catch {}
+    try {
+      const enabledPath = path.join(modsDir, 'enabled.json');
+      if (fs.existsSync(enabledPath)) {
+        const parsed = JSON.parse(fs.readFileSync(enabledPath, 'utf8'));
+        if (Array.isArray(parsed)) enabledMods = parsed.map(String);
+      }
     } catch {}
     res.json({
       modpacks: readInstalledModpacks(server.id),
       localTmods,
+      enabledMods,
       modsDir,
       steamCmdInstalled: Boolean(getSteamCmdExe()),
       localSteamWorkshopDirs: findLocalSteamWorkshopModDirs(),
     });
+  });
+
+  // --- Update Mods/enabled.json directly ---
+  router.put('/servers/:id/modpacks/enabled', (req, res) => {
+    const server = appStore.servers.get(String(req.params.id));
+    if (!server) return res.status(404).json({ error: 'Server not found.' });
+    const enabled: string[] = Array.isArray(req.body?.enabledMods)
+      ? req.body.enabledMods.map((m: unknown) => String(m).replace(/\.tmod$/i, '').trim()).filter(Boolean)
+      : [];
+    const modsDir = path.join(getServerDir(server.id), 'Mods');
+    fs.mkdirSync(modsDir, { recursive: true });
+    fs.writeFileSync(path.join(modsDir, 'enabled.json'), JSON.stringify(enabled, null, 2), 'utf8');
+    server.addLog('info', 'Modpacks', `Updated enabled.json (${enabled.length} mod(s) enabled).`);
+    appStore.saveNow();
+    res.json({ ok: true, enabledMods: enabled });
   });
 
   router.post('/servers/:id/modpacks/check-updates', async (req, res) => {
@@ -565,6 +589,12 @@ export function createDesktopRoutes() {
         }
         targetPath = path.join(worldsDir, name);
         fs.copyFileSync(req.body.filePath, targetPath);
+        // Copy companion modded world data (.twld) if present next to the .wld
+        const companionTwld = req.body.filePath.replace(/\.wld$/i, '.twld');
+        if (fs.existsSync(companionTwld)) {
+          fs.copyFileSync(companionTwld, targetPath.replace(/\.wld$/i, '.twld'));
+          server.addLog('info', 'World', `Also imported companion modded data file ${path.basename(companionTwld)}.`);
+        }
       } else if (typeof req.body?.fileName === 'string' && typeof req.body?.base64 === 'string') {
         const safeName = path.basename(req.body.fileName).replace(/[^a-zA-Z0-9._-]/g, '_');
         if (!safeName.toLowerCase().endsWith('.wld')) {
