@@ -445,6 +445,31 @@ export default function OverviewView({
                   >
                     Manage mods
                   </button>
+                  {hasRemnants && (
+                    <button
+                      disabled={busy}
+                      onClick={async () => {
+                        setBusy(true);
+                        try {
+                          const mp = await apiFetch<{ enabledMods: string[] }>(`/api/servers/${server.id}/modpacks`);
+                          const next = (mp.enabledMods || []).filter((m) => m !== 'Remnants' && m !== 'RemReconfig');
+                          await apiFetch(`/api/servers/${server.id}/modpacks/enabled`, {
+                            method: 'PUT',
+                            body: JSON.stringify({ enabledMods: next }),
+                          });
+                          onNotify('Disabled Remnants & RemReconfig. Click Direct connect to generate and launch!');
+                          onRefresh();
+                        } catch (err: any) {
+                          onNotify(err.message, 'error');
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-md font-medium bg-rose-700 hover:bg-rose-600 text-white cursor-pointer disabled:opacity-50"
+                    >
+                      Disable Remnants
+                    </button>
+                  )}
                 </>
               ) : (
                 server.engine === 'tmodloader' && (

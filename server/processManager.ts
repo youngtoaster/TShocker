@@ -40,6 +40,7 @@ interface ManagedProcess {
 
 class ProcessManager extends EventEmitter {
   private procs = new Map<string, ManagedProcess>();
+  private lastStatus = new Map<string, RuntimeStatus>();
 
   getStatus(serverId: string): {
     runtimeStatus: RuntimeStatus;
@@ -49,7 +50,7 @@ class ProcessManager extends EventEmitter {
   } {
     const p = this.procs.get(serverId);
     if (!p) {
-      return { runtimeStatus: 'stopped', pid: null, engine: null, startedAt: null };
+      return { runtimeStatus: this.lastStatus.get(serverId) || 'stopped', pid: null, engine: null, startedAt: null };
     }
     return {
       runtimeStatus: p.status,
@@ -235,6 +236,7 @@ class ProcessManager extends EventEmitter {
     };
 
     this.procs.set(server.id, proc);
+    this.lastStatus.set(server.id, 'starting');
     server.status = 'running';
     server.startedAt = Date.now();
     this.emit('status', { serverId: server.id, status: 'starting', pid: child.pid, engine });
@@ -280,6 +282,19 @@ class ProcessManager extends EventEmitter {
           }
         }
         const level = isErr || /error|exception|fatal|crash/i.test(line) ? 'error' : /warn/i.test(line) ? 'warn' : 'info';
+        const isProgressLine = /^\d+\.\d+%\s*-\s*.+-\s*\d+\.\d+%$/.test(line);
+        if (isProgressLine && server.logs.length > 0) {
+          const prev = server.logs[server.logs.length - 1];
+          const prevTask = prev.message.match(/^\d+\.\d+%\s*-\s*(.+?)\s*-\s*\d+\.\d+%$/)?.[1];
+          const curTask = line.match(/^\d+\.\d+%\s*-\s*(.+?)\s*-\s*\d+\.\d+%$/)?.[1];
+          if (prevTask && curTask && prevTask === curTask) {
+            // Update worldgen progress line in-place instead of flooding 1000+ entries
+            prev.message = line;
+            prev.timestamp = new Date().toISOString();
+            this.emit('log', { serverId: server.id, level, line, ts: prev.timestamp, replace: true });
+            continue;
+          }
+        }
         server.addLog(level, engine === 'tshock' ? 'TShock' : 'tModLoader', line);
         this.emit('log', { serverId: server.id, level, line, ts: new Date().toISOString() });
       }
@@ -290,6 +305,7 @@ class ProcessManager extends EventEmitter {
 
     child.on('error', (err) => {
       proc.status = 'crashed';
+      this.lastStatus.set(server.id, 'crashed');
       server.status = 'stopped';
       server.addLog('error', 'Process', `Failed to start server process: ${err.message}`);
       this.procs.delete(server.id);
@@ -298,7 +314,9 @@ class ProcessManager extends EventEmitter {
 
     child.on('exit', (code, signal) => {
       const wasStopping = proc.status === 'stopping';
-      const nextStatus: RuntimeStatus = wasStopping || code === 0 ? 'stopped' : 'crashed';
+      const wasCrashed = proc.status === 'crashed';
+      const nextStatus: RuntimeStatus = wasCrashed ? 'crashed' : wasStopping || code === 0 ? 'stopped' : 'crashed';
+      this.lastStatus.set(server.id, nextStatus);
       server.status = 'stopped';
       server.addLog(
         nextStatus === 'crashed' ? 'error' : 'warn',

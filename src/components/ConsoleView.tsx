@@ -56,13 +56,24 @@ export default function ConsoleView({ server, pollIntervalMs, onRefresh, onNotif
     }
   }, [server.logs.length, autoScroll]);
 
-  // Real-time SSE stream from headless dedicated server
+  // Real-time SSE stream from headless dedicated server (throttled to avoid flooding UI)
   useEffect(() => {
     if (server.mode === 'remote') return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleRefresh = () => {
+      if (timer) return;
+      timer = setTimeout(() => {
+        timer = null;
+        onRefresh();
+      }, 400);
+    };
     const es = new EventSource(`/api/servers/${server.id}/logs/stream`);
-    es.addEventListener('log', () => onRefresh());
-    es.addEventListener('status', () => onRefresh());
-    return () => es.close();
+    es.addEventListener('log', scheduleRefresh);
+    es.addEventListener('status', scheduleRefresh);
+    return () => {
+      if (timer) clearTimeout(timer);
+      es.close();
+    };
   }, [server.id, server.mode]);
 
   const execute = async (cmdText: string) => {
