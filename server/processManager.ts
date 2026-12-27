@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -292,6 +292,10 @@ class ProcessManager extends EventEmitter {
     if (fs.existsSync(path.join(dotnetRoot, process.platform === 'win32' ? 'dotnet.exe' : 'dotnet'))) {
       env.DOTNET_ROOT = dotnetRoot;
       env.PATH = `${dotnetRoot}${path.delimiter}${env.PATH || ''}`;
+    }
+
+    if (engine === 'tmodloader') {
+      this.ensureWorldgenPacketGuard(serverDir, spec);
     }
 
     const sourceLabel = engine === 'tshock' ? 'TShock' : engine === 'vanilla' ? 'Terraria' : 'tModLoader';
@@ -611,7 +615,135 @@ class ProcessManager extends EventEmitter {
       return { ok: true, pid: child.pid };
   }
 
-  async waitForPortReady(serverId: string, port: number, timeoutMs = 90000): Promise<{
+  /**
+   * Auto-builds and enables a tiny server-only tModLoader mod (`side = Server`) when Remnants/StructureHelper
+   * is enabled so oversized TileSquare (id 20) broadcasts don't exceed Terraria's 65KB limit during worldgen.
+   * Clients do NOT need to install this mod.
+   */
+  private ensureWorldgenPacketGuard(serverDir: string, spec: { cmd: string; args: string[]; cwd: string }) {
+    try {
+      const modsDir = path.join(serverDir, 'Mods');
+      const enabledPath = path.join(modsDir, 'enabled.json');
+      if (!fs.existsSync(enabledPath)) return;
+      const enabledRaw = JSON.parse(fs.readFileSync(enabledPath, 'utf8'));
+      if (!Array.isArray(enabledRaw)) return;
+      const enabled: string[] = enabledRaw.map(String);
+      const needsGuard = enabled.some((m) => /^(remnants|structurehelper)$/i.test(m));
+      if (!needsGuard) return;
+
+      const guardTmod = path.join(modsDir, 'WorldgenPacketGuard.tmod');
+      if (!fs.existsSync(guardTmod)) {
+        const tmpRoot = path.join(serverDir, '.wpg-build');
+        const modSrc = path.join(tmpRoot, 'WorldgenPacketGuard');
+        fs.mkdirSync(modSrc, { recursive: true });
+        fs.writeFileSync(
+          path.join(modSrc, 'build.txt'),
+          [
+            'displayName = Worldgen Packet Guard',
+            'author = TShocker',
+            'version = 1.0.0',
+            'side = Server',
+            'sortAfter = BulkExtractinator, StructureHelper, Remnants',
+          ].join('\n'),
+          'ascii'
+        );
+        fs.writeFileSync(
+          path.join(modSrc, 'WorldgenPacketGuard.cs'),
+          `using System;
+using System.Reflection;
+using Terraria;
+using Terraria.ID;
+using Terraria.Localization;
+using Terraria.ModLoader;
+
+namespace WorldgenPacketGuard
+{
+    public class WorldgenPacketGuard : Mod
+    {
+        private static int _suppressedCount = 0;
+
+        private delegate void OrigSendData(
+            int msgType, int remoteClient, int ignoreClient,
+            NetworkText text, int number, float number2, float number3,
+            float number4, int number5, int number6, int number7);
+
+        private delegate void HookSendData(
+            OrigSendData orig,
+            int msgType, int remoteClient, int ignoreClient,
+            NetworkText text, int number, float number2, float number3,
+            float number4, int number5, int number6, int number7);
+
+        public override void Load()
+        {
+            var method = typeof(NetMessage).GetMethod(
+                nameof(NetMessage.SendData),
+                BindingFlags.Public | BindingFlags.Static,
+                null,
+                new[]
+                {
+                    typeof(int), typeof(int), typeof(int), typeof(NetworkText),
+                    typeof(int), typeof(float), typeof(float), typeof(float),
+                    typeof(int), typeof(int), typeof(int)
+                },
+                null);
+
+            if (method != null)
+            {
+                MonoModHooks.Add(method, (HookSendData)GuardSendData);
+                Console.WriteLine("[WorldgenPacketGuard] ACTIVE: guarding oversized TileSquare packets when no players are connected.");
+            }
+        }
+
+        private static bool HasAnyActivePlayer()
+        {
+            if (Main.player == null) return false;
+            for (int i = 0; i < Main.player.Length; i++)
+            {
+                if (Main.player[i] != null && Main.player[i].active)
+                    return true;
+            }
+            return false;
+        }
+
+        private static void GuardSendData(
+            OrigSendData orig,
+            int msgType, int remoteClient, int ignoreClient,
+            NetworkText text, int number, float number2, float number3,
+            float number4, int number5, int number6, int number7)
+        {
+            if (msgType == MessageID.TileSquare && (WorldGen.generatingWorld || !HasAnyActivePlayer()))
+            {
+                _suppressedCount++;
+                if (_suppressedCount == 1)
+                    Console.WriteLine("[WorldgenPacketGuard] Suppressed TileSquare (id 20) broadcast while no players are connected.");
+                return;
+            }
+            orig(msgType, remoteClient, ignoreClient, text, number, number2, number3, number4, number5, number6, number7);
+        }
+    }
+}
+`,
+          'ascii'
+        );
+        const tmlDll = spec.args[0];
+        if (tmlDll && fs.existsSync(tmlDll)) {
+          spawnSync(spec.cmd, [tmlDll, '-build', modSrc, '-tmlsavedirectory', serverDir], {
+            cwd: spec.cwd,
+            windowsHide: true,
+            timeout: 45000,
+          });
+        }
+        try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch {}
+      }
+
+      if (fs.existsSync(guardTmod) && !enabled.includes('WorldgenPacketGuard')) {
+        enabled.push('WorldgenPacketGuard');
+        fs.writeFileSync(enabledPath, JSON.stringify(enabled, null, 2), 'utf8');
+      }
+    } catch {}
+  }
+
+  async waitForPortReady(serverId: string, port: number, timeoutMs = 480000): Promise<{
     ready: boolean;
     status: RuntimeStatus;
     error?: string;
