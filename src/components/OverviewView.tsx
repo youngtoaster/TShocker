@@ -47,6 +47,8 @@ export default function OverviewView({
 }: OverviewViewProps) {
   const [broadcastMsg, setBroadcastMsg] = useState('');
   const [busy, setBusy] = useState(false);
+  const [connecting, setConnecting] = useState(false);
+  const [portListening, setPortListening] = useState<boolean | null>(null);
   const [netInfo, setNetInfo] = useState<NetworkInfo | null>(null);
   const [parsedWorld, setParsedWorld] = useState<ParsedWorldMeta | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -69,6 +71,65 @@ export default function OverviewView({
       .then((res) => setParsedWorld(res.available ? res.meta : null))
       .catch(() => setParsedWorld(null));
   }, [server.id, server.engine, server.world.name]);
+
+  // Live TCP port readiness check (proves the game can ACTUALLY connect!)
+  useEffect(() => {
+    let active = true;
+    const check = () => {
+      apiFetch<{ listening: boolean }>(`/api/servers/${server.id}/port-status`)
+        .then((res) => { if (active) setPortListening(res.listening); })
+        .catch(() => { if (active) setPortListening(false); });
+    };
+    check();
+    const timer = setInterval(check, 3500);
+    return () => { active = false; clearInterval(timer); };
+  }, [server.id, server.status]);
+
+  const handleDirectConnect = async () => {
+    setConnecting(true);
+    try {
+      if (server.status !== 'running') {
+        onNotify(`Starting ${engineLabel} server and waiting for port ${server.port}...`);
+      }
+      const res = await apiFetch<{
+        ready: boolean;
+        joinAddress: string;
+        password: string;
+        steamUri: string;
+        error?: string;
+      }>(`/api/servers/${server.id}/direct-connect`, { method: 'POST' });
+
+      setPortListening(true);
+      await copyToClipboard(res.joinAddress);
+      onNotify(
+        `Server is live! Copied ${res.joinAddress}${res.password ? ` (pass: ${res.password})` : ''}. Launching ${
+          server.engine === 'tmodloader' ? 'tModLoader' : 'Terraria'
+        }...`
+      );
+      openExternalUrl(res.steamUri);
+      onRefresh();
+    } catch (err: any) {
+      onNotify(err.message || 'Could not start or connect to server.', 'error');
+      onRefresh();
+    } finally {
+      setConnecting(false);
+    }
+  };
+
+  const handleRepairMods = async () => {
+    setBusy(true);
+    try {
+      const res = await apiFetch<{ replaced: number; kept: number }>(`/api/servers/${server.id}/modpacks/repair`, {
+        method: 'POST',
+      });
+      onNotify(`Repaired ${res.replaced} mod(s) to latest 1.4.4 version (${res.kept} already current).`);
+      onRefresh();
+    } catch (err: any) {
+      onNotify(err.message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const engineState = server.engine === 'tmodloader' ? updates?.engines.tmodloader : updates?.engines.tshock;
   const engineLabel = server.engine === 'tmodloader' ? 'tModLoader' : 'TShock';
@@ -247,12 +308,22 @@ export default function OverviewView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {server.mode !== 'remote' && (
+              <button
+                onClick={handleDirectConnect}
+                disabled={connecting || busy}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
+              >
+                <Gamepad2 className="w-3.5 h-3.5" />
+                {connecting ? `Starting :${server.port}...` : 'Direct connect'}
+              </button>
+            )}
             {server.status === 'stopped' && server.mode !== 'remote' ? (
               <>
                 <button
                   onClick={() => runPower('start')}
-                  disabled={busy}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                  disabled={busy || connecting}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-lg bg-black/50 hover:bg-black/75 text-white border border-white/25 backdrop-blur-sm transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
                 >
                   <Play className="w-3.5 h-3.5" />
                   Start server
@@ -341,11 +412,44 @@ export default function OverviewView({
         </div>
       )}
 
+      {server.runtimeStatus === 'crashed' && (
+        <div className="rounded-xl border border-rose-500/40 bg-rose-50 dark:bg-rose-950/35 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs text-rose-900 dark:text-rose-200">
+          <span>
+            <strong>Server crashed while loading.</strong> Open the Console tab to inspect the error
+            {server.engine === 'tmodloader' ? ', or click Repair mod versions to update any outdated 1.4.3 mods to 1.4.4.' : '.'}
+          </span>
+          <div className="flex items-center gap-2">
+            {server.engine === 'tmodloader' && (
+              <button
+                onClick={handleRepairMods}
+                disabled={busy}
+                className="px-3 py-1.5 rounded-md font-medium bg-amber-600 hover:bg-amber-500 text-white cursor-pointer"
+              >
+                Repair mod versions
+              </button>
+            )}
+            <button
+              onClick={() => onNavigate('console')}
+              className="px-3 py-1.5 rounded-md font-medium border border-rose-500/40 cursor-pointer"
+            >
+              Open console
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Join Addresses & Browser Access Strip */}
       <div className="grid grid-cols-1 md:grid-cols-3 rounded-xl border border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7] dark:bg-[#131922] divide-y md:divide-y-0 md:divide-x divide-[#d6d0c4] dark:divide-white/10">
         <div className="p-4 flex items-center justify-between gap-3">
           <div className="min-w-0">
-            <p className="text-xs text-[#586058] dark:text-[#8b98a9]">Join (this PC)</p>
+            <p className="text-xs text-[#586058] dark:text-[#8b98a9] flex items-center gap-1.5">
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  portListening ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'
+                }`}
+              />
+              Join (this PC) · {portListening ? 'Port listening' : 'Port closed'}
+            </p>
             <p className="font-mono text-sm font-medium text-[#151b17] dark:text-[#e8edf3] truncate">{localJoinAddr}</p>
           </div>
           <div className="flex items-center gap-1 shrink-0">
@@ -357,9 +461,10 @@ export default function OverviewView({
               {copiedKey === 'join-local' ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
             </button>
             <button
-              onClick={() => openExternalUrl('steam://rungameid/105600')}
-              className="p-2 rounded-md border border-[#d6d0c4] dark:border-white/10 hover:bg-[#eae6dd] dark:hover:bg-white/5 cursor-pointer"
-              title="Launch Terraria via Steam"
+              onClick={handleDirectConnect}
+              disabled={connecting}
+              className="p-2 rounded-md border border-[#d6d0c4] dark:border-white/10 hover:bg-[#eae6dd] dark:hover:bg-white/5 cursor-pointer disabled:opacity-50"
+              title={`Start server & launch ${server.engine === 'tmodloader' ? 'tModLoader' : 'Terraria'}`}
             >
               <Gamepad2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
             </button>

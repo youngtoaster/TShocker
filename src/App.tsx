@@ -19,6 +19,7 @@ import {
   LogOut,
   RefreshCw,
   Minimize2,
+  Gamepad2,
 } from 'lucide-react';
 import type {
   AppMeta,
@@ -31,7 +32,7 @@ import type {
   StudioAuthStatus,
   UpdateStatusResponse,
 } from './types';
-import { apiFetch, downloadTextFile, setStudioAuthToken, setUnauthorizedHandler } from './lib/api';
+import { apiFetch, copyToClipboard, downloadTextFile, openExternalUrl, setStudioAuthToken, setUnauthorizedHandler } from './lib/api';
 import LoginGate from './components/LoginGate';
 import OverviewView from './components/OverviewView';
 import ModpacksView from './components/ModpacksView';
@@ -381,7 +382,7 @@ export default function App() {
               TShocker
             </span>
             <span className="font-mono text-[10px] text-[#586058] dark:text-[#6f7e91]">
-              v{meta?.appVersion || '7.1.0'}
+              v{meta?.appVersion || '7.2.0'}
             </span>
           </div>
         </div>
@@ -535,6 +536,30 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {activeServer && activeServer.mode !== 'remote' && (
+              <button
+                onClick={async () => {
+                  try {
+                    notify(`Direct connect: ensuring ${activeServer.name} is live on :${activeServer.port}...`);
+                    const res = await apiFetch<{ joinAddress: string; steamUri: string; password: string }>(
+                      `/api/servers/${activeServer.id}/direct-connect`,
+                      { method: 'POST' }
+                    );
+                    await copyToClipboard(res.joinAddress);
+                    notify(`Live! Copied ${res.joinAddress}${res.password ? ` (pass: ${res.password})` : ''}. Launching game...`);
+                    openExternalUrl(res.steamUri);
+                    refreshAll(activeServer.id, true);
+                  } catch (err: any) {
+                    notify(err.message || 'Could not start server', 'error');
+                  }
+                }}
+                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-emerald-500/40 bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600/25 cursor-pointer whitespace-nowrap"
+                title="Start server if stopped, wait for port, copy IP, and launch Terraria / tModLoader"
+              >
+                <Gamepad2 className="w-3.5 h-3.5" />
+                Direct connect
+              </button>
+            )}
             {window.tshockerDesktop?.openBrowser && (
               <button
                 onClick={() => window.tshockerDesktop?.openBrowser?.()}

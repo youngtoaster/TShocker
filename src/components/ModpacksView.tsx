@@ -581,6 +581,25 @@ export default function ModpacksView({ server, jobs, onRefresh, onNotify }: Modp
               )}
             </p>
             <div className="flex items-center gap-2">
+              <button
+                onClick={async () => {
+                  try {
+                    const res = await apiFetch<{ replaced: number; kept: number }>(
+                      `/api/servers/${server.id}/modpacks/repair`,
+                      { method: 'POST' }
+                    );
+                    onNotify(`Repaired ${res.replaced} mod(s) to latest 1.4.4 build (${res.kept} already current).`);
+                    loadInstalled();
+                  } catch (err: any) {
+                    onNotify(err.message, 'error');
+                  }
+                }}
+                disabled={installedPacks.length === 0}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Repair 1.4.4 versions
+              </button>
               {modsDir && window.tshockerDesktop?.openFolder && (
                 <button
                   onClick={() => window.tshockerDesktop?.openFolder(modsDir)}

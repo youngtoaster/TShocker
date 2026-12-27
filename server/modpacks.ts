@@ -362,14 +362,67 @@ export function findLocalSteamWorkshopModDirs(): string[] {
   return Array.from(candidates);
 }
 
+function parseTmlVersionFolder(name: string): { year: number; month: number; rank: number } | null {
+  const m = name.trim().match(/^(\d{4})\.(\d{1,2})(?:\.(\d+))?$/);
+  if (!m) return null;
+  const year = Number.parseInt(m[1], 10);
+  const month = Number.parseInt(m[2], 10);
+  // Prefer Terraria 1.4.4 stable releases (2023..2099), deprioritize 9999.0 sentinel & legacy 2022 (1.4.3)
+  let rank = 1;
+  if (year >= 2023 && year < 9000) rank = 3;
+  else if (year >= 9000) rank = 2;
+  else rank = 1;
+  return { year, month, rank };
+}
+
 function findNewestTmodInDir(dir: string): string | null {
   if (!fs.existsSync(dir)) return null;
+
+  // 1. Check immediate version subfolders (e.g. 2022.9, 2024.5, 2025.12, 2026.7)
+  let entries: fs.Dirent[] = [];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+
+  const versioned: Array<{ file: string; rank: number; year: number; month: number; mtime: number }> = [];
+  for (const e of entries) {
+    if (!e.isDirectory()) continue;
+    const ver = parseTmlVersionFolder(e.name);
+    if (!ver) continue;
+    const sub = path.join(dir, e.name);
+    let subEntries: fs.Dirent[] = [];
+    try { subEntries = fs.readdirSync(sub, { withFileTypes: true }); } catch { continue; }
+    for (const se of subEntries) {
+      if (se.isFile() && se.name.toLowerCase().endsWith('.tmod')) {
+        const full = path.join(sub, se.name);
+        try {
+          const stat = fs.statSync(full);
+          versioned.push({ file: full, rank: ver.rank, year: ver.year, month: ver.month, mtime: stat.mtimeMs });
+        } catch {}
+      }
+    }
+  }
+
+  if (versioned.length > 0) {
+    // Highest rank (1.4.4 stable > 9999.0 > 1.4.3), then newest year, then newest month
+    versioned.sort((a, b) => {
+      if (b.rank !== a.rank) return b.rank - a.rank;
+      if (b.year !== a.year) return b.year - a.year;
+      if (b.month !== a.month) return b.month - a.month;
+      return b.mtime - a.mtime;
+    });
+    return versioned[0].file;
+  }
+
+  // 2. Fallback: walk recursively by mtime
   let best: { file: string; mtime: number } | null = null;
   const walk = (cur: string, depth: number) => {
     if (depth > 3) return;
-    let entries: fs.Dirent[] = [];
-    try { entries = fs.readdirSync(cur, { withFileTypes: true }); } catch { return; }
-    for (const e of entries) {
+    let list: fs.Dirent[] = [];
+    try { list = fs.readdirSync(cur, { withFileTypes: true }); } catch { return; }
+    for (const e of list) {
       const full = path.join(cur, e.name);
       if (e.isDirectory()) walk(full, depth + 1);
       else if (e.isFile() && e.name.toLowerCase().endsWith('.tmod')) {
@@ -382,6 +435,62 @@ function findNewestTmodInDir(dir: string): string | null {
   };
   walk(dir, 0);
   return best ? best.file : null;
+}
+
+export function repairServerModsFromCache(serverId: string): {
+  replaced: number;
+  kept: number;
+  modsDir: string;
+} {
+  const serverDir = getServerDir(serverId);
+  const modsDir = path.join(serverDir, 'Mods');
+  fs.mkdirSync(modsDir, { recursive: true });
+  const list = readInstalledModpacks(serverId);
+  const wsDirs = [
+    ...findLocalSteamWorkshopModDirs(),
+    path.join(getSteamCmdDir(), 'steamapps', 'workshop', 'content', TMODLOADER_APP_ID),
+  ];
+
+  let replaced = 0;
+  let kept = 0;
+  const enabledNames = new Set<string>();
+
+  for (const pack of list) {
+    if (!pack.active) continue;
+    const files: string[] = [];
+    for (const mod of pack.mods) {
+      let cand: string | null = null;
+      for (const ws of wsDirs) {
+        const found = findNewestTmodInDir(path.join(ws, mod.id));
+        if (found) {
+          cand = found;
+          break;
+        }
+      }
+      if (cand) {
+        const filename = path.basename(cand);
+        const dest = path.join(modsDir, filename);
+        const srcStat = fs.statSync(cand);
+        const needsCopy = !fs.existsSync(dest) || fs.statSync(dest).size !== srcStat.size;
+        if (needsCopy) {
+          fs.copyFileSync(cand, dest);
+          replaced += 1;
+        } else {
+          kept += 1;
+        }
+        files.push(filename);
+        enabledNames.add(filename.replace(/\.tmod$/i, ''));
+      }
+    }
+    pack.installedModFiles = files;
+    pack.updatedAt = new Date().toISOString();
+  }
+
+  if (enabledNames.size > 0) {
+    fs.writeFileSync(path.join(modsDir, 'enabled.json'), JSON.stringify(Array.from(enabledNames), null, 2), 'utf8');
+  }
+  writeInstalledModpacks(serverId, list);
+  return { replaced, kept, modsDir };
 }
 
 export function getSteamCmdExe(): string | null {

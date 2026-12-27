@@ -1,9 +1,28 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import type { ServerInstance } from './store.ts';
 import { getDotnetDir, getEngineDir, getServerDir } from './paths.ts';
+
+export function checkTcpPortOpen(port: number, host = '127.0.0.1', timeoutMs = 800): Promise<boolean> {
+  return new Promise((resolve) => {
+    const sock = new net.Socket();
+    let settled = false;
+    const done = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      sock.destroy();
+      resolve(ok);
+    };
+    sock.setTimeout(timeoutMs);
+    sock.once('connect', () => done(true));
+    sock.once('timeout', () => done(false));
+    sock.once('error', () => done(false));
+    sock.connect(port, host);
+  });
+}
 
 export type ServerEngine = 'tshock' | 'tmodloader';
 export type RuntimeStatus = 'stopped' | 'starting' | 'running' | 'stopping' | 'crashed';
@@ -237,7 +256,27 @@ class ProcessManager extends EventEmitter {
         ) {
           if (proc.status === 'starting') {
             proc.status = 'running';
+            server.status = 'running';
             this.emit('status', { serverId: server.id, status: 'running', pid: child.pid, engine });
+          }
+        }
+        // Detect fatal crash / console hang (e.g. tModLoader ReadKey crash after mod error)
+        if (
+          /main engine crash/i.test(line) ||
+          /press any key to exit/i.test(line) ||
+          /cannot read keys when either application/i.test(line) ||
+          /fatal error/i.test(line)
+        ) {
+          if (proc.status !== 'stopping' && proc.status !== 'crashed') {
+            proc.status = 'crashed';
+            server.status = 'stopped';
+            this.emit('status', { serverId: server.id, status: 'crashed', pid: child.pid, engine });
+            // Ensure hung headless process exits cleanly instead of occupying memory
+            setTimeout(() => {
+              try {
+                if (!child.killed) child.kill();
+              } catch {}
+            }, 800);
           }
         }
         const level = isErr || /error|exception|fatal|crash/i.test(line) ? 'error' : /warn/i.test(line) ? 'warn' : 'info';
@@ -273,6 +312,31 @@ class ProcessManager extends EventEmitter {
     });
 
     return { ok: true, pid: child.pid };
+  }
+
+  async waitForPortReady(serverId: string, port: number, timeoutMs = 90000): Promise<{
+    ready: boolean;
+    status: RuntimeStatus;
+    error?: string;
+  }> {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      const proc = this.procs.get(serverId);
+      if (!proc) {
+        return { ready: false, status: 'crashed', error: 'Server stopped or crashed before opening its port. Check the Console tab for details.' };
+      }
+      if (proc.status === 'crashed') {
+        return { ready: false, status: 'crashed', error: 'Server crashed while loading. Check the Console tab for the exact error.' };
+      }
+      const open = await checkTcpPortOpen(port, '127.0.0.1', 600);
+      if (open) {
+        proc.status = 'running';
+        this.emit('status', { serverId, status: 'running', pid: proc.pid ?? null, engine: proc.engine });
+        return { ready: true, status: 'running' };
+      }
+      await new Promise((r) => setTimeout(r, 900));
+    }
+    return { ready: false, status: this.getStatus(serverId).runtimeStatus, error: `Timed out waiting for port ${port} to open.` };
   }
 
   sendCommand(server: ServerInstance, cmd: string): boolean {

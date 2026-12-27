@@ -4,7 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { appStore, APP_VERSION } from './store.ts';
 import { jobManager } from './jobs.ts';
-import { processManager, type ServerEngine } from './processManager.ts';
+import { processManager, checkTcpPortOpen, type ServerEngine } from './processManager.ts';
 import { getDataRoot, getDotnetDir, getEngineDir, getServerDir, getSteamCmdDir } from './paths.ts';
 import { parseTerrariaWorld } from './worldParser.ts';
 import { getLanNetworkInfo, readDesktopConfig, writeDesktopConfig } from './network.ts';
@@ -25,6 +25,7 @@ import {
   getModpackDetails,
   getSteamCmdExe,
   readInstalledModpacks,
+  repairServerModsFromCache,
   searchOnlineModpacks,
   startInstallOrUpdateModpackJob,
   writeInstalledModpacks,
@@ -340,6 +341,85 @@ export function createDesktopRoutes() {
       appStore.saveNow();
     }
     res.json({ copied });
+  });
+
+  // --- Repair installed modpack .tmod versions (pick 1.4.4 stable over 1.4.3!) ---
+  router.post('/servers/:id/modpacks/repair', (req, res) => {
+    const server = appStore.servers.get(String(req.params.id));
+    if (!server) return res.status(404).json({ error: 'Server not found.' });
+    try {
+      const result = repairServerModsFromCache(server.id);
+      server.addLog('info', 'Modpacks', `Repaired mod versions: updated ${result.replaced} .tmod file(s) to latest 1.4.4 build (${result.kept} already current).`);
+      appStore.saveNow();
+      res.json({ ok: true, ...result });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // --- Live TCP port readiness check ---
+  router.get('/servers/:id/port-status', async (req, res) => {
+    const server = appStore.servers.get(String(req.params.id));
+    if (!server) return res.status(404).json({ error: 'Server not found.' });
+    const port = Number(server.settings.ServerPort) || 7777;
+    const listening = await checkTcpPortOpen(port, '127.0.0.1', 500);
+    const rt = processManager.getStatus(server.id);
+    res.json({ port, listening, runtimeStatus: rt.runtimeStatus, pid: rt.pid });
+  });
+
+  // --- Direct Connect: launches server if needed, waits until TCP port is truly ready, returns Steam launch URI ---
+  router.post('/servers/:id/direct-connect', async (req, res) => {
+    const server = appStore.servers.get(String(req.params.id));
+    if (!server) return res.status(404).json({ error: 'Server not found.' });
+
+    const port = Number(server.settings.ServerPort) || 7777;
+    const engine: ServerEngine = server.engine === 'tmodloader' ? 'tmodloader' : 'tshock';
+    const steamAppId = engine === 'tmodloader' ? '1281930' : '105600';
+    const steamUri = `steam://run/${steamAppId}`;
+
+    // Already listening? Instant return!
+    if (await checkTcpPortOpen(port, '127.0.0.1', 500)) {
+      return res.json({
+        ready: true,
+        host: '127.0.0.1',
+        port,
+        password: server.settings.ServerPassword || '',
+        joinAddress: `127.0.0.1:${port}`,
+        engine,
+        steamUri,
+      });
+    }
+
+    // Start the server headless if not running
+    if (!processManager.isRunning(server.id)) {
+      const startRes = processManager.start(server);
+      if (!startRes.ok) {
+        return res.status(409).json({
+          ready: false,
+          error: startRes.error || 'Could not start server.',
+          engine,
+        });
+      }
+    }
+
+    const waitRes = await processManager.waitForPortReady(server.id, port, 120000);
+    if (!waitRes.ready) {
+      return res.status(500).json({
+        ready: false,
+        status: waitRes.status,
+        error: waitRes.error || `Port ${port} did not open.`,
+      });
+    }
+
+    return res.json({
+      ready: true,
+      host: '127.0.0.1',
+      port,
+      password: server.settings.ServerPassword || '',
+      joinAddress: `127.0.0.1:${port}`,
+      engine,
+      steamUri,
+    });
   });
 
   // --- Browser Access & LAN Network Info ---
