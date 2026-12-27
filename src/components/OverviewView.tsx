@@ -13,8 +13,10 @@ import {
   Skull,
   RefreshCw,
   Link2,
+  Package,
+  ArrowUpCircle,
 } from 'lucide-react';
-import type { NavTab, ServerDetail } from '../types';
+import type { NavTab, ServerDetail, UpdateStatusResponse } from '../types';
 import { apiFetch, formatWorldTime } from '../lib/api';
 import heroDay from '../assets/images/terraria_hero_day_1798339745746.jpg';
 import heroNight from '../assets/images/terraria_hero_night_1798339745834.jpg';
@@ -22,6 +24,7 @@ import heroNight from '../assets/images/terraria_hero_night_1798339745834.jpg';
 interface OverviewViewProps {
   server: ServerDetail;
   dark: boolean;
+  updates: UpdateStatusResponse | null;
   onRefresh: () => void;
   onNavigate: (tab: NavTab) => void;
   onNotify: (msg: string, type?: 'success' | 'error') => void;
@@ -31,6 +34,7 @@ interface OverviewViewProps {
 export default function OverviewView({
   server,
   dark,
+  updates,
   onRefresh,
   onNavigate,
   onNotify,
@@ -108,6 +112,33 @@ export default function OverviewView({
 
   const difficultyLabel = ['Classic', 'Expert', 'Master', 'Journey'][server.world.difficulty] || 'Classic';
   const recentLogs = server.logs.slice(-8).reverse();
+  const engineState = server.engine === 'tmodloader' ? updates?.engines.tmodloader : updates?.engines.tshock;
+  const engineLabel = server.engine === 'tmodloader' ? 'tModLoader' : 'TShock';
+
+  const handleSwitchEngine = async (next: 'tshock' | 'tmodloader') => {
+    try {
+      await apiFetch(`/api/servers/${server.id}/engine`, {
+        method: 'PUT',
+        body: JSON.stringify({ engine: next }),
+      });
+      onNotify(`Switched realm engine to ${next === 'tmodloader' ? 'tModLoader' : 'TShock'}.`);
+      onRefresh();
+    } catch (err: any) {
+      onNotify(err.message, 'error');
+    }
+  };
+
+  const handleInstallOrUpdateEngine = async () => {
+    try {
+      await apiFetch('/api/updates/server/install', {
+        method: 'POST',
+        body: JSON.stringify({ engine: server.engine }),
+      });
+      onNotify(`Started ${engineLabel} install/update. Watch progress below.`);
+    } catch (err: any) {
+      onNotify(err.message, 'error');
+    }
+  };
 
   // Dynamic biome tint overlay for active Terraria events
   const bannerOverlay = server.world.bloodMoon
@@ -129,24 +160,28 @@ export default function OverviewView({
 
         <div className="relative z-10 px-6 py-7 sm:px-8 sm:py-8 flex flex-col lg:flex-row lg:items-end lg:justify-between gap-5">
           <div>
-            <div className="text-xs font-mono uppercase tracking-wider text-emerald-300/95 mb-1.5 flex flex-wrap items-center gap-2">
-              <span>{server.mode === 'remote' ? 'Live Remote Proxy' : 'Local Studio Realm'}</span>
-              <span aria-hidden="true">·</span>
+            <div className="text-xs font-mono text-emerald-300/95 mb-1.5 flex flex-wrap items-center gap-2">
+              <span
+                className={`inline-block w-2 h-2 rounded-full ${
+                  server.status === 'running' ? 'bg-emerald-400' : 'bg-slate-400'
+                }`}
+              />
+              <span>{engineLabel}</span>
+              <span aria-hidden="true">/</span>
+              <span>{server.mode === 'remote' ? 'Live remote proxy' : 'Self-hosted'}</span>
+              <span aria-hidden="true">/</span>
               <span className={server.status === 'running' ? 'text-emerald-300' : 'text-amber-300'}>
-                {server.status === 'running' ? 'Online' : 'Stopped'}
+                {server.runtimeStatus === 'starting'
+                  ? 'Starting'
+                  : server.runtimeStatus === 'stopping'
+                  ? 'Stopping'
+                  : server.status === 'running'
+                  ? 'Online'
+                  : 'Stopped'}
               </span>
-              {server.world.bloodMoon && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="text-rose-300">Blood Moon</span>
-                </>
-              )}
-              {server.world.eclipse && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="text-amber-300">Solar Eclipse</span>
-                </>
-              )}
+              {server.pid && <span className="text-slate-300">PID {server.pid}</span>}
+              {server.world.bloodMoon && <span className="text-rose-300">Blood Moon</span>}
+              {server.world.eclipse && <span className="text-amber-300">Solar Eclipse</span>}
             </div>
             <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-white drop-shadow-xs">
               {server.name}
@@ -212,6 +247,37 @@ export default function OverviewView({
           </div>
         </div>
       </section>
+
+      {engineState && !engineState.installedOnDisk && server.mode !== 'remote' && (
+        <div className="rounded-xl border border-amber-500/35 bg-amber-50 dark:bg-amber-500/10 px-4 py-3 text-xs text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-3">
+          <span>
+            <strong>{engineLabel}</strong> dedicated server binaries are not installed yet. Install it directly inside TShocker with live progress and zero popup terminals.
+          </span>
+          <button
+            onClick={handleInstallOrUpdateEngine}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-medium bg-emerald-700 hover:bg-emerald-600 text-white cursor-pointer whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Install {engineLabel}
+          </button>
+        </div>
+      )}
+
+      {engineState && engineState.updateAvailable && server.mode !== 'remote' && (
+        <div className="rounded-xl border border-emerald-500/35 bg-emerald-50 dark:bg-emerald-500/10 px-4 py-3 text-xs text-emerald-900 dark:text-emerald-200 flex flex-wrap items-center justify-between gap-3">
+          <span>
+            New <strong>{engineLabel}</strong> release available: <strong>{engineState.latest?.tag}</strong>
+            {engineState.latest?.terrariaVersion ? ` (Terraria ${engineState.latest.terrariaVersion})` : ''}. Update safely while preserving worlds and configs.
+          </span>
+          <button
+            onClick={handleInstallOrUpdateEngine}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-medium bg-emerald-700 hover:bg-emerald-600 text-white cursor-pointer whitespace-nowrap"
+          >
+            <ArrowUpCircle className="w-3.5 h-3.5" />
+            Update server
+          </button>
+        </div>
+      )}
 
       {server.mode === 'remote' && server.remoteLastError && (
         <div className="rounded-xl border border-rose-500/40 bg-rose-50 dark:bg-rose-950/35 px-4 py-3 text-xs text-rose-800 dark:text-rose-200 flex items-center justify-between gap-3">
@@ -394,27 +460,53 @@ export default function OverviewView({
             </div>
           </section>
 
-          <section className="border border-[#d5cebd] dark:border-[#253344] rounded-xl bg-[#fffdf8] dark:bg-[#131c26] p-5 space-y-3 terraria-panel">
-            <h2 className="text-base font-semibold text-[#1c241d] dark:text-[#e6edf3]">
-              Install &amp; deploy
+          <section className="border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] p-5 space-y-3 terraria-panel">
+            <h2 className="text-base font-semibold text-[#151b17] dark:text-[#e8edf3]">
+              Server engine &amp; mods
             </h2>
-            <p className="text-xs leading-relaxed text-[#586153] dark:text-[#8ea0b5]">
-              Generate a one-click shell command to fetch every synced config, script, and Docker manifest for TShock {server.tshockVersion}.
-            </p>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                onClick={() => handleSwitchEngine('tshock')}
+                className={`px-3 py-2 text-xs font-medium rounded-lg border cursor-pointer transition-colors ${
+                  server.engine === 'tshock'
+                    ? 'border-emerald-600 bg-emerald-600/12 text-emerald-700 dark:text-emerald-300'
+                    : 'border-[#d6d0c4] dark:border-white/10 text-[#586058] dark:text-[#8b98a9]'
+                }`}
+              >
+                TShock
+              </button>
+              <button
+                onClick={() => handleSwitchEngine('tmodloader')}
+                className={`px-3 py-2 text-xs font-medium rounded-lg border cursor-pointer transition-colors ${
+                  server.engine === 'tmodloader'
+                    ? 'border-emerald-600 bg-emerald-600/12 text-emerald-700 dark:text-emerald-300'
+                    : 'border-[#d6d0c4] dark:border-white/10 text-[#586058] dark:text-[#8b98a9]'
+                }`}
+              >
+                tModLoader
+              </button>
+            </div>
             <div className="flex flex-col gap-2 pt-1">
               <button
-                onClick={() => onNavigate('install')}
-                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold rounded-lg bg-emerald-700 hover:bg-emerald-600 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white transition-colors terraria-btn-primary cursor-pointer"
+                onClick={() => onNavigate('modpacks')}
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium rounded-lg bg-emerald-700 hover:bg-emerald-600 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white transition-colors terraria-btn-primary cursor-pointer"
               >
-                <Terminal className="w-4 h-4" />
-                Open Setup Studio
+                <Package className="w-4 h-4" />
+                Browse modpacks
+              </button>
+              <button
+                onClick={() => onNavigate('updates')}
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium rounded-lg border border-[#d6d0c4] dark:border-white/10 text-[#151b17] dark:text-[#e8edf3] hover:bg-[#eae6dd]/60 dark:hover:bg-white/5 transition-colors cursor-pointer"
+              >
+                <ArrowUpCircle className="w-4 h-4" />
+                Server &amp; app updates
               </button>
               <button
                 onClick={onDownloadBundle}
-                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] text-[#1c241d] dark:text-[#e6edf3] hover:bg-[#ebe6da]/60 dark:hover:bg-[#1a2634] transition-colors cursor-pointer"
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border border-[#d6d0c4] dark:border-white/10 text-[#586058] dark:text-[#8b98a9] hover:text-[#151b17] dark:hover:text-white transition-colors cursor-pointer"
               >
-                <Download className="w-4 h-4" />
-                Download Config JSON
+                <Download className="w-3.5 h-3.5" />
+                Export config JSON
               </button>
             </div>
           </section>

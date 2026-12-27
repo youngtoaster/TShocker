@@ -5,9 +5,12 @@ import bcrypt from 'bcryptjs';
 import { GroupManager } from './groups.ts';
 import type { InstallConfig } from './installer.ts';
 import type { ServerPreset } from './presets.ts';
+import { getDataRoot } from './paths.ts';
+import { processManager, type ServerEngine } from './processManager.ts';
 
+export const APP_VERSION = '7.0.0';
 export const TSHOCK_VERSION = '6.2.1';
-export const TERRARIA_VERSION = '1.4.4.9';
+export const TERRARIA_VERSION = '1.4.5.8';
 
 const DOTNET_EPOCH_OFFSET_MS = 62135596800000n;
 const MAX_DATETIME_TICKS = 3155378975999999999n;
@@ -317,6 +320,7 @@ export const DEFAULT_RULES_LINES = ['Respect the admins!', "Don't use TNT!"];
 export class ServerInstance {
   id: string;
   name: string;
+  engine: ServerEngine;
   mode: 'managed' | 'remote';
   remoteUrl: string;
   remoteToken: string;
@@ -371,6 +375,7 @@ export class ServerInstance {
   constructor(opts: {
     id?: string;
     name: string;
+    engine?: ServerEngine;
     worldName?: string;
     port?: number;
     restPort?: number;
@@ -392,13 +397,14 @@ export class ServerInstance {
 
     this.id = opts.id || crypto.randomUUID();
     this.name = opts.name;
+    this.engine = opts.engine === 'tmodloader' ? 'tmodloader' : 'tshock';
     this.mode = opts.mode || 'managed';
     this.remoteUrl = opts.remoteUrl || '';
     this.remoteToken = opts.remoteToken || '';
     this.remoteLastSyncAt = null;
     this.remoteLastError = '';
     this.setupShareToken = '';
-    this.status = 'running';
+    this.status = 'stopped';
     this.createdAt = new Date().toISOString();
     this.startedAt = Date.now();
     this.settings = createDefaultSettings(port, restPort, opts.name);
@@ -662,6 +668,7 @@ export class ServerInstance {
     return {
       id: this.id,
       name: this.name,
+      engine: this.engine,
       mode: this.mode,
       remoteUrl: this.remoteUrl,
       remoteToken: this.remoteToken,
@@ -701,6 +708,7 @@ export class ServerInstance {
     const s = new ServerInstance({
       id: String(data.id),
       name: String(data.name || 'TShock Server'),
+      engine: data.engine === 'tmodloader' ? 'tmodloader' : 'tshock',
       worldName: String(data.world?.name || 'TerrariaWorld'),
       port: Number(data.settings?.ServerPort || data.install?.port || 7777),
       restPort: Number(data.settings?.RestApiPort || data.install?.restPort || 7878),
@@ -763,15 +771,20 @@ export class ServerInstance {
   }
 
   toSummary() {
+    const rt = processManager.getStatus(this.id);
+    const liveStatus = this.mode === 'remote' ? this.status : rt.runtimeStatus === 'stopped' ? 'stopped' : 'running';
     return {
       id: this.id,
       name: this.name,
+      engine: this.engine,
+      runtimeStatus: this.mode === 'remote' ? this.status : rt.runtimeStatus,
+      pid: rt.pid,
       mode: this.mode,
       remoteUrl: this.remoteUrl,
       hasRemoteToken: Boolean(this.remoteToken),
       remoteLastSyncAt: this.remoteLastSyncAt,
       remoteLastError: this.remoteLastError,
-      status: this.status,
+      status: liveStatus,
       port: this.settings.ServerPort,
       restPort: this.settings.RestApiPort,
       worldName: this.getWorldDisplayName(),
@@ -827,14 +840,15 @@ export class ServerInstance {
   }
 }
 
-const BASE_DATA_DIR = path.resolve(process.cwd(), 'data');
+const BASE_DATA_DIR = getDataRoot();
 
 function resolveDataFilePath(): string {
+  const baseDir = getDataRoot();
   const configured = path.basename(process.env.TSHOCK_DATA_FILE || 'tshocker-store.json');
   const safeName = configured.endsWith('.json') ? configured : 'tshocker-store.json';
-  const resolved = path.resolve(BASE_DATA_DIR, safeName);
-  if (!resolved.startsWith(BASE_DATA_DIR + path.sep)) {
-    return path.resolve(BASE_DATA_DIR, 'tshocker-store.json');
+  const resolved = path.resolve(baseDir, safeName);
+  if (!resolved.startsWith(baseDir + path.sep)) {
+    return path.resolve(baseDir, 'tshocker-store.json');
   }
   return resolved;
 }

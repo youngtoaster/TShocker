@@ -1,14 +1,75 @@
 {
-  "name": "tshock-rest-server",
-  "version": "6.2.1",
-  "description": "TShock for Terraria REST API server migrated to Node.js",
+  "name": "tshocker",
+  "version": "7.0.0",
+  "description": "Self-hosted Terraria dedicated server manager (TShock & tModLoader) with live modpacks, automated updates, and Windows system tray",
   "private": true,
   "type": "module",
+  "main": "electron/main.cjs",
+  "author": "youngtoaster",
   "scripts": {
     "dev": "tsx server.ts",
-    "build": "vite build",
-    "start": "node server.ts",
-    "lint": "tsc --noEmit"
+    "build": "vite build && node scripts/build-server.mjs",
+    "build:ui": "vite build",
+    "build:server": "node scripts/build-server.mjs",
+    "build:icon": "node scripts/generate-icon.mjs",
+    "build:win": "node scripts/generate-icon.mjs && vite build && node scripts/build-server.mjs && electron-builder --win nsis",
+    "desktop": "npm run build && electron .",
+    "start": "node dist-server/server.cjs",
+    "lint": "tsc --noEmit",
+    "release": "node scripts/release.mjs"
+  },
+  "build": {
+    "appId": "com.youngtoaster.tshocker",
+    "productName": "TShocker",
+    "copyright": "Copyright © 2026 youngtoaster",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-server/**/*",
+      "electron/**/*",
+      "build/icon.png",
+      "build/icon.ico",
+      "package.json",
+      "!node_modules/**"
+    ],
+    "extraResources": [
+      {
+        "from": "build/icon.ico",
+        "to": "icon.ico"
+      },
+      {
+        "from": "build/icon.png",
+        "to": "icon.png"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "${productName}-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "TShocker",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false
+    }
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",
@@ -26,6 +87,13 @@
     "tailwindcss": "^4.3.5",
     "tsx": "^4.23.16",
     "typescript": "^7.1.2",
+    "unzipper": "^0.12.5",
     "vite": "^8.4.6"
+  },
+  "devDependencies": {
+    "@types/unzipper": "^0.10.11",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2"
   }
 }

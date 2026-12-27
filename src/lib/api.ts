@@ -78,6 +78,41 @@ export function formatBytes(bytes: number): string {
   return `${val.toFixed(val >= 10 || idx === 0 ? 0 : 1)} ${units[idx]}`;
 }
 
+export function formatSpeed(bps: number): string {
+  if (!bps || bps <= 0) return '';
+  return `${formatBytes(bps)}/s`;
+}
+
+export function formatEta(seconds: number | null): string {
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds) || seconds <= 0) return '';
+  if (seconds < 60) return `${Math.ceil(seconds)}s left`;
+  const m = Math.floor(seconds / 60);
+  const s = Math.ceil(seconds % 60);
+  return `${m}m ${s}s left`;
+}
+
+export function formatShortDate(iso: string): string {
+  if (!iso) return 'Unknown';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime()) || d.getFullYear() < 2000) return 'Unknown';
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+export function formatCompactNumber(n: number): string {
+  if (!n) return '0';
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(n);
+}
+
+export function openExternalUrl(url: string) {
+  if (window.tshockerDesktop?.openExternal) {
+    window.tshockerDesktop.openExternal(url);
+  } else {
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+}
+
 export function formatWorldTime(time: number, dayTime: boolean): string {
   const totalHours = dayTime ? 4.5 + time / 3600 : 19.5 + time / 3600;
   const wrapped = ((totalHours % 24) + 24) % 24;

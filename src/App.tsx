@@ -1,13 +1,15 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   LayoutDashboard,
-  Download,
+  Package,
+  ArrowUpCircle,
   Terminal,
   Shield,
   Users,
   Globe,
   SlidersHorizontal,
   Plug,
+  FileCode2,
   Plus,
   Sun,
   Moon,
@@ -16,11 +18,24 @@ import {
   Trash2,
   LogOut,
   RefreshCw,
+  Minimize2,
 } from 'lucide-react';
-import type { AppMeta, InstallBundle, NavTab, ServerDetail, ServerSummary, StudioAuthStatus } from './types';
+import type {
+  AppMeta,
+  InstallBundle,
+  JobState,
+  NavTab,
+  ServerDetail,
+  ServerEngine,
+  ServerSummary,
+  StudioAuthStatus,
+  UpdateStatusResponse,
+} from './types';
 import { apiFetch, downloadTextFile, setStudioAuthToken, setUnauthorizedHandler } from './lib/api';
 import LoginGate from './components/LoginGate';
 import OverviewView from './components/OverviewView';
+import ModpacksView from './components/ModpacksView';
+import UpdatesView from './components/UpdatesView';
 import InstallSetupView from './components/InstallSetupView';
 import ConsoleView from './components/ConsoleView';
 import ModerationView from './components/ModerationView';
@@ -28,20 +43,22 @@ import AccessView from './components/AccessView';
 import WorldView from './components/WorldView';
 import ConfigView from './components/ConfigView';
 import PluginsApiView from './components/PluginsApiView';
+import ProgressBarDock from './components/ProgressBarDock';
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-  { id: 'install', label: 'Install & Setup', icon: Download },
   { id: 'console', label: 'Console', icon: Terminal },
-  { id: 'moderation', label: 'Players & Bans', icon: Shield },
-  { id: 'access', label: 'Accounts & Groups', icon: Users },
-  { id: 'world', label: 'World & Map', icon: Globe },
+  { id: 'modpacks', label: 'Modpacks', icon: Package },
+  { id: 'updates', label: 'Updates & runtime', icon: ArrowUpCircle },
+  { id: 'moderation', label: 'Players & bans', icon: Shield },
+  { id: 'access', label: 'Accounts & groups', icon: Users },
+  { id: 'world', label: 'World & map', icon: Globe },
   { id: 'config', label: 'Configuration', icon: SlidersHorizontal },
   { id: 'plugins', label: 'Plugins & API', icon: Plug },
+  { id: 'install', label: 'Scripts & proxy', icon: FileCode2 },
 ];
 
 export default function App() {
-  // Default to Terraria Underground Sanctuary (dark), toggleable to Forest Day (light)
   const [dark, setDark] = useState<boolean>(() => {
     const saved = localStorage.getItem('tshocker_theme');
     return saved ? saved === 'dark' : true;
@@ -53,7 +70,6 @@ export default function App() {
     return [0, 3000, 5000, 10000].includes(saved) ? saved : 5000;
   });
 
-  // Auth gate state
   const [authStatus, setAuthStatus] = useState<StudioAuthStatus | null>(null);
   const [studioUser, setStudioUser] = useState<{ username: string; role: 'owner' | 'admin' } | null>(null);
 
@@ -65,9 +81,14 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState<{ msg: string; type: 'success' | 'error' } | null>(null);
 
-  // New Server Setup Modal
+  // Live jobs + GitHub/server updates
+  const [jobs, setJobs] = useState<JobState[]>([]);
+  const [updates, setUpdates] = useState<UpdateStatusResponse | null>(null);
+
+  // New Server Modal
   const [showNewModal, setShowNewModal] = useState(false);
   const [newName, setNewName] = useState('');
+  const [newEngine, setNewEngine] = useState<ServerEngine>('tshock');
   const [newWorld, setNewWorld] = useState('');
   const [newPresetId, setNewPresetId] = useState('expert-coop');
   const [newPort, setNewPort] = useState('7778');
@@ -76,8 +97,6 @@ export default function App() {
   const [newDifficulty, setNewDifficulty] = useState<'0' | '1' | '2' | '3'>('1');
   const [newAutoCreate, setNewAutoCreate] = useState<'0' | '1' | '2' | '3'>('3');
   const [newEvil, setNewEvil] = useState<'random' | 'corrupt' | 'crimson'>('random');
-  const [newAdminUser, setNewAdminUser] = useState('');
-  const [newAdminPass, setNewAdminPass] = useState('');
   const [creatingServer, setCreatingServer] = useState(false);
 
   useEffect(() => {
@@ -91,7 +110,7 @@ export default function App() {
 
   const notify = useCallback((msg: string, type: 'success' | 'error' = 'success') => {
     setToast({ msg, type });
-    setTimeout(() => setToast((cur) => (cur?.msg === msg ? null : cur)), 3200);
+    setTimeout(() => setToast((cur) => (cur?.msg === msg ? null : cur)), 3400);
   }, []);
 
   const checkAuthStatus = useCallback(async () => {
@@ -126,6 +145,26 @@ export default function App() {
     return () => setUnauthorizedHandler(null);
   }, [checkAuthStatus]);
 
+  // Listen to Electron tray "Check for Updates" shortcut
+  useEffect(() => {
+    if (!window.tshockerDesktop?.onOpenUpdates) return;
+    return window.tshockerDesktop.onOpenUpdates(() => setActiveTab('updates'));
+  }, []);
+
+  const refreshJobs = useCallback(async () => {
+    try {
+      const res = await apiFetch<{ jobs: JobState[] }>('/api/jobs');
+      setJobs(res.jobs);
+    } catch {}
+  }, []);
+
+  const refreshUpdates = useCallback(async (force = false) => {
+    try {
+      const res = await apiFetch<UpdateStatusResponse>(`/api/updates/status${force ? '?force=1' : ''}`);
+      setUpdates(res);
+    } catch {}
+  }, []);
+
   const refreshAll = useCallback(
     async (targetId?: string, silent = false) => {
       if (!studioUser) return;
@@ -136,6 +175,10 @@ export default function App() {
         ]);
         setMeta(metaRes);
         setServers(listRes.servers);
+        const runningCount = listRes.servers.filter((s) => s.status === 'running').length;
+        window.tshockerDesktop?.setTrayStatus(
+          runningCount > 0 ? `${runningCount} server${runningCount === 1 ? '' : 's'} running` : 'No servers running'
+        );
         const idToLoad = targetId || selectedId;
         const exists = listRes.servers.some((s) => s.id === idToLoad);
         const finalId = exists ? idToLoad : listRes.servers[0]?.id;
@@ -145,7 +188,7 @@ export default function App() {
           setActiveServer(detailRes.server);
         }
       } catch (err: any) {
-        if (!silent) notify(err.message || 'Failed to load server state.', 'error');
+        if (!silent) notify(err.message || 'Failed to load server state', 'error');
       } finally {
         setLoading(false);
       }
@@ -154,13 +197,43 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (studioUser) {
-      setLoading(true);
-      refreshAll();
-    }
+    if (!studioUser) return;
+    setLoading(true);
+    refreshAll();
+    refreshJobs();
+    refreshUpdates(false);
+
+    // Subscribe to live background jobs SSE stream
+    const es = new EventSource('/api/jobs/stream');
+    es.onmessage = (evt) => {
+      try {
+        const data = JSON.parse(evt.data);
+        if (Array.isArray(data)) setJobs(data);
+      } catch {}
+    };
+    return () => es.close();
   }, [studioUser]);
 
-  // Live auto-refreshing console & status polling (+ remote live sync!)
+  // Refresh server versions when an install/update job finishes
+  const doneServerJobKey = jobs
+    .filter((j) => (j.kind === 'server-install' || j.kind === 'server-update' || j.kind === 'dotnet-install') && j.status === 'done')
+    .map((j) => j.id)
+    .join(',');
+  useEffect(() => {
+    if (doneServerJobKey) {
+      refreshUpdates(false);
+      refreshAll(selectedId, true);
+    }
+  }, [doneServerJobKey]);
+
+  // Periodic background check for updates every 4 hours
+  useEffect(() => {
+    if (!studioUser) return;
+    const timer = setInterval(() => refreshUpdates(true), 1000 * 60 * 60 * 4);
+    return () => clearInterval(timer);
+  }, [studioUser, refreshUpdates]);
+
+  // Live polling for server state
   useEffect(() => {
     if (!studioUser || !pollIntervalMs || !selectedId) return;
     const timer = setInterval(async () => {
@@ -173,12 +246,22 @@ export default function App() {
         } else {
           await refreshAll(selectedId, true);
         }
-      } catch {
-        // Silent during background polling
-      }
+      } catch {}
     }, pollIntervalMs);
     return () => clearInterval(timer);
   }, [studioUser, pollIntervalMs, selectedId, activeServer?.mode, activeServer?.remoteUrl, refreshAll]);
+
+  const handleInstallAppUpdate = async (installerPath: string) => {
+    if (!window.tshockerDesktop?.installAppUpdate) {
+      notify('Run the Windows desktop app to apply automatic updates.', 'error');
+      return;
+    }
+    try {
+      await window.tshockerDesktop.installAppUpdate(installerPath);
+    } catch (err: any) {
+      notify(err.message || 'Failed to launch installer', 'error');
+    }
+  };
 
   const handleLogout = async () => {
     try {
@@ -209,7 +292,7 @@ export default function App() {
       const bundle = await apiFetch<InstallBundle>(`/api/servers/${activeServer.id}/install/bundle`);
       const safe = activeServer.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
       downloadTextFile(`${safe}-bundle.json`, JSON.stringify(bundle.files, null, 2), 'application/json');
-      notify('Downloaded full config & installer bundle JSON.');
+      notify('Downloaded full config bundle JSON.');
     } catch (err: any) {
       notify(err.message, 'error');
     }
@@ -224,6 +307,7 @@ export default function App() {
         method: 'POST',
         body: JSON.stringify({
           name: newName.trim(),
+          engine: newEngine,
           worldName: newWorld.trim() || undefined,
           presetId: newPresetId || undefined,
           port: Number(newPort) || 7778,
@@ -232,18 +316,14 @@ export default function App() {
           difficulty: Number(newDifficulty),
           autoCreate: Number(newAutoCreate),
           worldEvil: newEvil,
-          adminUsername: newAdminUser.trim() || undefined,
-          adminPassword: newAdminPass || undefined,
         }),
       });
       setShowNewModal(false);
       setNewName('');
       setNewWorld('');
-      setNewAdminUser('');
-      setNewAdminPass('');
       await refreshAll(res.server.id);
-      setActiveTab('install');
-      notify(`Created realm "${res.server.name}". Fetch command ready.`);
+      setActiveTab(newEngine === 'tmodloader' ? 'modpacks' : 'overview');
+      notify(`Created realm "${res.server.name}".`);
     } catch (err: any) {
       notify(err.message, 'error');
     } finally {
@@ -256,19 +336,24 @@ export default function App() {
     try {
       await apiFetch(`/api/servers/${activeServer.id}`, { method: 'DELETE' });
       const next = servers.find((s) => s.id !== activeServer.id)?.id;
-      notify(`Removed server "${activeServer.name}".`);
+      notify(`Removed realm "${activeServer.name}".`);
       await refreshAll(next);
     } catch (err: any) {
       notify(err.message, 'error');
     }
   };
 
-  // Show login / first-run owner claim screen if unauthenticated
+  const hasAnyUpdate = Boolean(
+    updates?.app.updateAvailable ||
+      updates?.engines.tshock.updateAvailable ||
+      updates?.engines.tmodloader.updateAvailable
+  );
+
   if (!studioUser) {
     if (!authStatus) {
       return (
-        <div className="min-h-screen flex items-center justify-center bg-[#f4f1ea] dark:bg-[#0c1218] text-sm text-[#586153] dark:text-[#8ea0b5]">
-          Loading TShocker Studio...
+        <div className="min-h-screen flex items-center justify-center bg-[#f3f1ec] dark:bg-[#0d1117] text-sm text-[#586058] dark:text-[#8b98a9]">
+          Loading TShocker...
         </div>
       );
     }
@@ -285,35 +370,40 @@ export default function App() {
   const activeNavLabel = NAV_ITEMS.find((n) => n.id === activeTab)?.label || 'Overview';
 
   const sidebarContent = (
-    <div className="h-full flex flex-col bg-[#fffdf8] dark:bg-[#101821] border-r border-[#d5cebd] dark:border-[#253344]">
-      <div className="px-5 h-16 flex items-center justify-between border-b border-[#d5cebd] dark:border-[#253344]">
+    <div className="h-full flex flex-col bg-[#fbfaf7] dark:bg-[#10161f] border-r border-[#d6d0c4] dark:border-white/10">
+      <div className="px-5 h-16 flex items-center justify-between border-b border-[#d6d0c4] dark:border-white/10">
         <div className="flex items-center gap-2.5">
-          <span className="w-7 h-7 rounded-lg bg-emerald-700 dark:bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center font-display font-bold text-sm text-white dark:text-emerald-300">
+          <span className="w-7 h-7 rounded-md bg-emerald-700 dark:bg-emerald-600/20 border border-emerald-500/35 flex items-center justify-center font-display font-semibold text-sm text-white dark:text-emerald-300">
             T
           </span>
-          <span className="font-display text-lg font-bold tracking-tight text-[#1c241d] dark:text-[#e6edf3] whitespace-nowrap">
-            TShocker
-          </span>
+          <div className="leading-none">
+            <span className="font-display text-base font-semibold tracking-tight text-[#151b17] dark:text-[#e8edf3] block">
+              TShocker
+            </span>
+            <span className="font-mono text-[10px] text-[#586058] dark:text-[#6f7e91]">
+              v{meta?.appVersion || '7.0.0'}
+            </span>
+          </div>
         </div>
         <button
           onClick={() => setMobileOpen(false)}
-          className="lg:hidden p-1.5 rounded-md text-[#586153] hover:text-[#1c241d] dark:hover:text-[#e6edf3] cursor-pointer"
+          className="lg:hidden p-1.5 rounded-md text-[#586058] hover:text-[#151b17] dark:hover:text-white cursor-pointer"
           aria-label="Close navigation"
         >
           <X className="w-4 h-4" />
         </button>
       </div>
 
-      {/* Server Switcher */}
-      <div className="px-4 py-4 border-b border-[#d5cebd] dark:border-[#253344] space-y-2">
+      {/* Realm Switcher */}
+      <div className="px-4 py-4 border-b border-[#d6d0c4] dark:border-white/10 space-y-2">
         <div className="flex items-center justify-between">
-          <label htmlFor="server-select" className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">
+          <label htmlFor="server-select" className="text-xs font-medium text-[#586058] dark:text-[#8b98a9]">
             Active realm
           </label>
           {servers.length > 1 && (
             <button
               onClick={handleDeleteServer}
-              className="text-xs text-[#586153] hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
+              className="text-xs text-[#586058] hover:text-rose-500 cursor-pointer"
               title="Delete active realm"
               aria-label="Delete active realm"
             >
@@ -325,18 +415,30 @@ export default function App() {
           id="server-select"
           value={selectedId}
           onChange={(e) => switchServer(e.target.value)}
-          className="w-full px-3 py-2 text-sm font-medium rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+          className="w-full px-3 py-2 text-sm font-medium rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
         >
           {servers.map((s) => (
             <option key={s.id} value={s.id}>
-              {s.name} ({s.mode === 'remote' ? 'live' : s.port})
+              {s.name} ({s.engine === 'tmodloader' ? 'modded' : 'tshock'} :{s.port})
             </option>
           ))}
         </select>
+        {activeServer && (
+          <div className="flex items-center gap-2 text-[11px] font-mono text-[#586058] dark:text-[#8b98a9]">
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                activeServer.status === 'running' ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'
+              }`}
+            />
+            <span>{activeServer.status === 'running' ? 'Online' : 'Stopped'}</span>
+            <span>·</span>
+            <span>{activeServer.engine === 'tmodloader' ? 'tModLoader' : 'TShock'}</span>
+          </div>
+        )}
       </div>
 
       {/* Navigation */}
-      <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto" aria-label="Primary navigation">
+      <nav className="flex-1 px-3 py-3 space-y-0.5 overflow-y-auto" aria-label="Primary navigation">
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
@@ -347,53 +449,61 @@ export default function App() {
                 setActiveTab(item.id);
                 setMobileOpen(false);
               }}
-              className={`w-full flex items-center gap-3 px-3 py-2 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`w-full h-9 flex items-center justify-between gap-2 px-3 text-sm font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
                 active
-                  ? 'bg-emerald-700/12 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300'
-                  : 'text-[#586153] dark:text-[#8ea0b5] hover:bg-[#ebe6da]/70 dark:hover:bg-[#182433] hover:text-[#1c241d] dark:hover:text-[#e6edf3]'
+                  ? 'bg-[#eae6dd] dark:bg-white/8 text-[#151b17] dark:text-white'
+                  : 'text-[#586058] dark:text-[#8b98a9] hover:bg-[#eae6dd]/60 dark:hover:bg-white/5 hover:text-[#151b17] dark:hover:text-white'
               }`}
             >
-              <Icon className="w-4 h-4 shrink-0" />
-              {item.label}
+              <span className="flex items-center gap-2.5 min-w-0">
+                <Icon className="w-4 h-4 shrink-0" />
+                <span className="truncate">{item.label}</span>
+              </span>
+              {item.id === 'updates' && hasAnyUpdate && (
+                <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" title="Update available" />
+              )}
             </button>
           );
         })}
       </nav>
 
-      {/* Bottom Theme Toggle, User & Persistence Info */}
-      <div className="p-4 border-t border-[#d5cebd] dark:border-[#253344] space-y-3">
-        <div className="flex items-center justify-between text-xs text-[#586153] dark:text-[#8ea0b5]">
-          <span className="truncate font-medium text-[#1c241d] dark:text-[#e6edf3]">{studioUser.username}</span>
-          <span className="font-mono uppercase text-[10px] text-amber-700 dark:text-amber-400">{studioUser.role}</span>
-        </div>
-        <div className="flex items-center justify-between gap-2">
+      {/* Bottom Controls */}
+      <div className="p-4 border-t border-[#d6d0c4] dark:border-white/10 space-y-2.5">
+        <div className="flex items-center gap-2">
           <button
             onClick={() => setDark((d) => !d)}
-            className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-[#d5cebd] dark:border-[#2a3b4e] text-[#1c241d] dark:text-[#e6edf3] hover:bg-[#ebe6da] dark:hover:bg-[#182433] cursor-pointer whitespace-nowrap"
+            className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-[#d6d0c4] dark:border-white/10 text-[#151b17] dark:text-[#e8edf3] hover:bg-[#eae6dd] dark:hover:bg-white/5 cursor-pointer whitespace-nowrap"
           >
             {dark ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-sky-600" />}
             {dark ? 'Day' : 'Night'}
           </button>
-          <button
-            onClick={handleLogout}
-            className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-[#d5cebd] dark:border-[#2a3b4e] text-[#586153] dark:text-[#8ea0b5] hover:text-rose-600 dark:hover:text-rose-400 hover:border-rose-400/50 cursor-pointer whitespace-nowrap"
-            title="Sign out"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            Out
-          </button>
+          {window.tshockerDesktop ? (
+            <button
+              onClick={() => window.tshockerDesktop?.minimizeToTray()}
+              className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border border-[#d6d0c4] dark:border-white/10 text-[#586058] dark:text-[#8b98a9] hover:text-[#151b17] dark:hover:text-white cursor-pointer whitespace-nowrap"
+              title="Hide to system tray"
+            >
+              <Minimize2 className="w-3.5 h-3.5" />
+              Tray
+            </button>
+          ) : (
+            <button
+              onClick={handleLogout}
+              className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border border-[#d6d0c4] dark:border-white/10 text-[#586058] dark:text-[#8b98a9] hover:text-rose-500 cursor-pointer whitespace-nowrap"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Out
+            </button>
+          )}
         </div>
-        <p className="text-[11px] font-mono text-[#586153] dark:text-[#6f839a] truncate">
-          Saved: {meta?.persistence?.file || 'tshocker-store.json'}
-        </p>
       </div>
     </div>
   );
 
   return (
-    <div className="min-h-screen flex bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3] terraria-sky-bg">
+    <div className="min-h-screen flex bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]">
       {/* Desktop sidebar */}
-      <aside className="hidden lg:block w-[248px] shrink-0 sticky top-0 h-screen">
+      <aside className="hidden lg:block w-[240px] shrink-0 sticky top-0 h-screen">
         {sidebarContent}
       </aside>
 
@@ -401,62 +511,69 @@ export default function App() {
       {mobileOpen && (
         <div className="fixed inset-0 z-40 lg:hidden flex">
           <div className="fixed inset-0 bg-black/60" onClick={() => setMobileOpen(false)} />
-          <div className="relative w-[260px] max-w-[85vw] h-full z-50">{sidebarContent}</div>
+          <div className="relative w-[256px] max-w-[85vw] h-full z-50">{sidebarContent}</div>
         </div>
       )}
 
       {/* Main area */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Top bar */}
-        <header className="sticky top-0 z-30 h-16 px-4 sm:px-8 flex items-center justify-between gap-4 border-b border-[#d5cebd] dark:border-[#253344] bg-[#fffdf8]/90 dark:bg-[#101821]/90 backdrop-blur-md">
+        <header className="sticky top-0 z-30 h-14 px-4 sm:px-8 flex items-center justify-between gap-4 border-b border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7]/90 dark:bg-[#10161f]/90 backdrop-blur-md">
           <div className="flex items-center gap-3 min-w-0">
             <button
               onClick={() => setMobileOpen(true)}
-              className="lg:hidden p-2 -ml-2 rounded-md text-[#586153] dark:text-[#8ea0b5] hover:bg-[#ebe6da] dark:hover:bg-[#182433] cursor-pointer"
+              className="lg:hidden p-2 -ml-2 rounded-md text-[#586058] dark:text-[#8b98a9] cursor-pointer"
               aria-label="Open menu"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="text-sm text-[#586153] dark:text-[#8ea0b5] truncate">
+            <div className="text-sm text-[#586058] dark:text-[#8b98a9] truncate">
               <span>{activeServer?.name || 'Realms'}</span>
               <span className="mx-2">/</span>
-              <span className="font-semibold text-[#1c241d] dark:text-[#e6edf3]">{activeNavLabel}</span>
+              <span className="font-medium text-[#151b17] dark:text-[#e8edf3]">{activeNavLabel}</span>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {/* Live auto-polling selector */}
-            <label className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-xs text-[#586153] dark:text-[#8ea0b5]">
-              <RefreshCw className={`w-3.5 h-3.5 ${pollIntervalMs > 0 ? 'text-emerald-600 dark:text-emerald-400' : ''}`} />
+            {updates?.app.updateAvailable && (
+              <button
+                onClick={() => setActiveTab('updates')}
+                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-amber-500/40 bg-amber-500/12 text-amber-700 dark:text-amber-300 cursor-pointer"
+              >
+                <ArrowUpCircle className="w-3.5 h-3.5" />
+                Update v{updates.app.latest?.version}
+              </button>
+            )}
+            <label className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-xs text-[#586058] dark:text-[#8b98a9]">
+              <RefreshCw className={`w-3.5 h-3.5 ${pollIntervalMs > 0 ? 'text-emerald-500' : ''}`} />
               <select
                 value={pollIntervalMs}
                 onChange={(e) => setPollIntervalMs(Number(e.target.value))}
-                className="bg-transparent text-[#1c241d] dark:text-[#e6edf3] font-mono text-xs focus:outline-none cursor-pointer"
+                className="bg-transparent text-[#151b17] dark:text-[#e8edf3] font-mono text-xs focus:outline-none cursor-pointer"
                 aria-label="Auto-refresh interval"
               >
-                <option value={0}>Poll Off</option>
-                <option value={3000}>Live 3s</option>
-                <option value={5000}>Live 5s</option>
-                <option value={10000}>Live 10s</option>
+                <option value={0}>Poll off</option>
+                <option value={3000}>3s</option>
+                <option value={5000}>5s</option>
+                <option value={10000}>10s</option>
               </select>
             </label>
             <button
               onClick={() => setShowNewModal(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-emerald-700 hover:bg-emerald-600 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white terraria-btn-primary transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-emerald-700 hover:bg-emerald-600 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
-              New Realm
+              New realm
             </button>
           </div>
         </header>
 
         {/* Main viewport */}
-        <main className="flex-1 px-4 sm:px-8 py-6 max-w-[1260px] w-full mx-auto">
+        <main className="flex-1 px-4 sm:px-8 py-6 max-w-[1360px] w-full mx-auto">
           {loading || !activeServer || !meta ? (
             <div className="space-y-4">
-              <div className="h-44 rounded-2xl bg-[#ebe6da] dark:bg-[#131c26] animate-pulse" />
-              <div className="h-24 rounded-xl bg-[#ebe6da] dark:bg-[#131c26] animate-pulse" />
-              <div className="h-64 rounded-xl bg-[#ebe6da] dark:bg-[#131c26] animate-pulse" />
+              <div className="h-44 rounded-2xl bg-[#eae6dd] dark:bg-[#131922]" />
+              <div className="h-24 rounded-xl bg-[#eae6dd] dark:bg-[#131922]" />
             </div>
           ) : (
             <>
@@ -464,10 +581,28 @@ export default function App() {
                 <OverviewView
                   server={activeServer}
                   dark={dark}
+                  updates={updates}
                   onRefresh={() => refreshAll()}
                   onNavigate={setActiveTab}
                   onNotify={notify}
                   onDownloadBundle={handleDownloadBundle}
+                />
+              )}
+              {activeTab === 'modpacks' && (
+                <ModpacksView
+                  server={activeServer}
+                  jobs={jobs}
+                  onRefresh={() => refreshAll()}
+                  onNotify={notify}
+                />
+              )}
+              {activeTab === 'updates' && (
+                <UpdatesView
+                  updates={updates}
+                  jobs={jobs}
+                  onRefreshUpdates={refreshUpdates}
+                  onInstallAppUpdate={handleInstallAppUpdate}
+                  onNotify={notify}
                 />
               )}
               {activeTab === 'install' && (
@@ -512,40 +647,73 @@ export default function App() {
             </>
           )}
         </main>
+
+        {/* Global in-app download/install/update progress bar */}
+        <ProgressBarDock
+          jobs={jobs}
+          onRefreshJobs={refreshJobs}
+          onInstallAppUpdate={handleInstallAppUpdate}
+        />
       </div>
 
-      {/* New Server Setup Modal (with one-click preset selector) */}
+      {/* New Realm Modal */}
       {showNewModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-xs">
-          <div className="w-full max-w-lg border border-[#d5cebd] dark:border-[#2a3b4e] rounded-xl bg-[#fffdf8] dark:bg-[#131c26] overflow-hidden shadow-2xl">
-            <div className="px-6 py-4 border-b border-[#d5cebd] dark:border-[#253344] flex items-center justify-between">
-              <h2 className="font-display text-lg font-bold text-[#1c241d] dark:text-[#e6edf3]">
-                Create new Terraria realm
+          <div className="w-full max-w-lg border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] overflow-hidden shadow-2xl">
+            <div className="px-6 py-4 border-b border-[#d6d0c4] dark:border-white/10 flex items-center justify-between">
+              <h2 className="font-display text-lg font-semibold text-[#151b17] dark:text-[#e8edf3]">
+                Create new realm
               </h2>
               <button
                 onClick={() => setShowNewModal(false)}
-                className="p-1 text-[#586153] hover:text-[#1c241d] dark:hover:text-[#e6edf3] cursor-pointer"
+                className="p-1 text-[#586058] hover:text-[#151b17] dark:hover:text-white cursor-pointer"
                 aria-label="Close modal"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
             <form onSubmit={handleCreateServer} className="p-6 space-y-4">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setNewEngine('tshock')}
+                  className={`p-3 text-left rounded-lg border cursor-pointer ${
+                    newEngine === 'tshock'
+                      ? 'border-emerald-600 bg-emerald-600/12'
+                      : 'border-[#d6d0c4] dark:border-white/10'
+                  }`}
+                >
+                  <p className="text-sm font-semibold">TShock</p>
+                  <p className="text-xs text-[#586058] dark:text-[#8b98a9]">Vanilla+ server &amp; plugins</p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewEngine('tmodloader')}
+                  className={`p-3 text-left rounded-lg border cursor-pointer ${
+                    newEngine === 'tmodloader'
+                      ? 'border-emerald-600 bg-emerald-600/12'
+                      : 'border-[#d6d0c4] dark:border-white/10'
+                  }`}
+                >
+                  <p className="text-sm font-semibold">tModLoader</p>
+                  <p className="text-xs text-[#586058] dark:text-[#8b98a9]">Modpacks &amp; Workshop mods</p>
+                </button>
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="block sm:col-span-2">
-                  <span className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">Realm name</span>
+                  <span className="text-xs font-medium text-[#586058] dark:text-[#8b98a9]">Realm name</span>
                   <input
                     type="text"
                     required
                     value={newName}
                     onChange={(e) => setNewName(e.target.value)}
-                    placeholder="e.g. Master Mode Co-op"
-                    className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                    placeholder="e.g. Calamity Co-op"
+                    className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117]"
                   />
                 </label>
                 {meta?.presets && (
                   <label className="block sm:col-span-2">
-                    <span className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">Preset</span>
+                    <span className="text-xs font-medium text-[#586058] dark:text-[#8b98a9]">Preset</span>
                     <select
                       value={newPresetId}
                       onChange={(e) => {
@@ -559,9 +727,9 @@ export default function App() {
                           setNewMaxPlayers(String(p.maxPlayers));
                         }
                       }}
-                      className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                      className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117]"
                     >
-                      <option value="">Custom (default settings)</option>
+                      <option value="">Custom</option>
                       {meta.presets.map((p) => (
                         <option key={p.id} value={p.id}>
                           {p.name} — {p.tagline}
@@ -571,99 +739,42 @@ export default function App() {
                   </label>
                 )}
                 <label className="block">
-                  <span className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">World name</span>
+                  <span className="text-xs font-medium text-[#586058] dark:text-[#8b98a9]">World name</span>
                   <input
                     type="text"
                     value={newWorld}
                     onChange={(e) => setNewWorld(e.target.value)}
                     placeholder="Optional"
-                    className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                    className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117]"
                   />
                 </label>
                 <label className="block">
-                  <span className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">Max players</span>
+                  <span className="text-xs font-medium text-[#586058] dark:text-[#8b98a9]">Max players</span>
                   <input
                     type="number"
                     min={1}
                     max={255}
                     value={newMaxPlayers}
                     onChange={(e) => setNewMaxPlayers(e.target.value)}
-                    className="mt-1 w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                    className="mt-1 w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117]"
                   />
                 </label>
                 <label className="block">
-                  <span className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">Game port</span>
+                  <span className="text-xs font-medium text-[#586058] dark:text-[#8b98a9]">Game port</span>
                   <input
                     type="number"
                     value={newPort}
                     onChange={(e) => setNewPort(e.target.value)}
-                    className="mt-1 w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                    className="mt-1 w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117]"
                   />
                 </label>
                 <label className="block">
-                  <span className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">REST API port</span>
+                  <span className="text-xs font-medium text-[#586058] dark:text-[#8b98a9]">REST API port</span>
                   <input
                     type="number"
                     value={newRestPort}
                     onChange={(e) => setNewRestPort(e.target.value)}
-                    className="mt-1 w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
-                  />
-                </label>
-                <label className="block">
-                  <span className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">World size</span>
-                  <select
-                    value={newAutoCreate}
-                    onChange={(e) => setNewAutoCreate(e.target.value as any)}
-                    className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
-                  >
-                    <option value="1">Small</option>
-                    <option value="2">Medium</option>
-                    <option value="3">Large</option>
-                  </select>
-                </label>
-                <label className="block">
-                  <span className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">Difficulty</span>
-                  <select
-                    value={newDifficulty}
-                    onChange={(e) => setNewDifficulty(e.target.value as any)}
-                    className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
-                  >
-                    <option value="0">Classic</option>
-                    <option value="1">Expert</option>
-                    <option value="2">Master</option>
-                    <option value="3">Journey</option>
-                  </select>
-                </label>
-                <label className="block sm:col-span-2">
-                  <span className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">World evil</span>
-                  <select
-                    value={newEvil}
-                    onChange={(e) => setNewEvil(e.target.value as any)}
-                    className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
-                  >
-                    <option value="random">Random</option>
-                    <option value="corrupt">Corruption</option>
-                    <option value="crimson">Crimson</option>
-                  </select>
-                </label>
-                <label className="block">
-                  <span className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">Initial TShock admin (optional)</span>
-                  <input
-                    type="text"
-                    value={newAdminUser}
-                    onChange={(e) => setNewAdminUser(e.target.value)}
-                    placeholder="admin"
-                    className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
-                  />
-                </label>
-                <label className="block">
-                  <span className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">Admin password (optional)</span>
-                  <input
-                    type="password"
-                    value={newAdminPass}
-                    onChange={(e) => setNewAdminPass(e.target.value)}
-                    placeholder="Min 4 chars"
-                    className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                    className="mt-1 w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117]"
                   />
                 </label>
               </div>
@@ -671,16 +782,16 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setShowNewModal(false)}
-                  className="px-4 py-2 text-sm font-medium rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] text-[#1c241d] dark:text-[#e6edf3] cursor-pointer"
+                  className="px-4 py-2 text-sm font-medium rounded-lg border border-[#d6d0c4] dark:border-white/10 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={creatingServer}
-                  className="px-4 py-2 text-sm font-semibold rounded-lg bg-emerald-700 hover:bg-emerald-600 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white cursor-pointer disabled:opacity-50"
+                  className="px-4 py-2 text-sm font-medium rounded-lg bg-emerald-700 hover:bg-emerald-600 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white cursor-pointer disabled:opacity-50"
                 >
-                  {creatingServer ? 'Creating...' : 'Create Realm'}
+                  {creatingServer ? 'Creating...' : 'Create realm'}
                 </button>
               </div>
             </form>
@@ -688,14 +799,14 @@ export default function App() {
         </div>
       )}
 
-      {/* Toast notification */}
+      {/* Toast */}
       {toast && (
         <div
           role="status"
-          className={`fixed bottom-5 right-5 z-50 px-4 py-2.5 text-sm font-medium rounded-lg shadow-xl border ${
+          className={`fixed bottom-14 right-5 z-50 px-4 py-2.5 text-sm font-medium rounded-lg shadow-xl border ${
             toast.type === 'error'
               ? 'bg-rose-950 text-rose-100 border-rose-700'
-              : 'bg-[#131c26] text-emerald-200 border-emerald-500/40'
+              : 'bg-[#131922] text-emerald-200 border-emerald-500/40'
           }`}
         >
           {toast.msg}

@@ -1,0 +1,464 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { getDotnetDir, getEngineDir, getInstalledVersionsFile, getUpdatesDir } from './paths.ts';
+import { downloadFileWithProgress, extractZipWithProgress, jobManager } from './jobs.ts';
+import { processManager, type ServerEngine } from './processManager.ts';
+import type { ServerInstance } from './store.ts';
+
+export interface InstalledVersions {
+  tshock: {
+    version: string | null;
+    terrariaVersion: string | null;
+    installedAt: string | null;
+  };
+  tmodloader: {
+    version: string | null;
+    terrariaVersion: string | null;
+    installedAt: string | null;
+  };
+  dotnet: {
+    version: string | null;
+    installedAt: string | null;
+  };
+}
+
+export interface RemoteReleaseInfo {
+  engine: ServerEngine | 'app';
+  version: string;
+  tag: string;
+  name: string;
+  terrariaVersion: string | null;
+  publishedAt: string;
+  htmlUrl: string;
+  notes: string;
+  assetName: string | null;
+  assetUrl: string | null;
+  assetSize: number;
+}
+
+const DEFAULT_INSTALLED: InstalledVersions = {
+  tshock: { version: null, terrariaVersion: null, installedAt: null },
+  tmodloader: { version: null, terrariaVersion: null, installedAt: null },
+  dotnet: { version: null, installedAt: null },
+};
+
+export function readInstalledVersions(): InstalledVersions {
+  try {
+    const file = getInstalledVersionsFile();
+    if (!fs.existsSync(file)) return structuredClone(DEFAULT_INSTALLED);
+    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return {
+      tshock: { ...DEFAULT_INSTALLED.tshock, ...(data.tshock || {}) },
+      tmodloader: { ...DEFAULT_INSTALLED.tmodloader, ...(data.tmodloader || {}) },
+      dotnet: { ...DEFAULT_INSTALLED.dotnet, ...(data.dotnet || {}) },
+    };
+  } catch {
+    return structuredClone(DEFAULT_INSTALLED);
+  }
+}
+
+export function writeInstalledVersions(v: InstalledVersions) {
+  fs.mkdirSync(path.dirname(getInstalledVersionsFile()), { recursive: true });
+  fs.writeFileSync(getInstalledVersionsFile(), JSON.stringify(v, null, 2), 'utf8');
+}
+
+export function compareSemver(a: string, b: string): number {
+  const clean = (s: string) =>
+    s
+      .replace(/^v/i, '')
+      .split(/[-+]/)[0]
+      .split('.')
+      .map((n) => Number.parseInt(n, 10) || 0);
+  const pa = clean(a);
+  const pb = clean(b);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const va = pa[i] || 0;
+    const vb = pb[i] || 0;
+    if (va > vb) return 1;
+    if (va < vb) return -1;
+  }
+  return 0;
+}
+
+async function fetchJson(url: string, timeoutMs = 10000): Promise<any> {
+  const res = await fetch(url, {
+    headers: {
+      'User-Agent': 'TShocker-Desktop/7.0.0',
+      Accept: 'application/vnd.github+json',
+    },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (res.status === 404 && url.includes('/releases/latest')) {
+    return null;
+  }
+  if (!res.ok) throw new Error(`GitHub API returned HTTP ${res.status} for ${url}`);
+  return res.json();
+}
+
+const releaseCache = new Map<string, { at: number; data: RemoteReleaseInfo }>();
+const CACHE_TTL_MS = 1000 * 60 * 5;
+
+export async function checkTShockRelease(force = false): Promise<RemoteReleaseInfo> {
+  const cached = releaseCache.get('tshock');
+  if (!force && cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.data;
+
+  const rel = await fetchJson('https://api.github.com/repos/Pryaxis/TShock/releases/latest');
+  if (!rel) throw new Error('No TShock releases found on GitHub.');
+  const assets: any[] = Array.isArray(rel.assets) ? rel.assets : [];
+  const winAsset =
+    assets.find((a) => /win-x64.*\.zip$/i.test(a.name)) ||
+    assets.find((a) => /windows.*\.zip$/i.test(a.name)) ||
+    null;
+
+  const tag = String(rel.tag_name || '');
+  const version = tag.replace(/^v/i, '');
+  const terrariaMatch = `${rel.name || ''} ${winAsset?.name || ''}`.match(/1\.\d+\.\d+(?:\.\d+)?/);
+
+  const info: RemoteReleaseInfo = {
+    engine: 'tshock',
+    version,
+    tag,
+    name: String(rel.name || `TShock ${tag}`),
+    terrariaVersion: terrariaMatch ? terrariaMatch[0] : null,
+    publishedAt: String(rel.published_at || ''),
+    htmlUrl: String(rel.html_url || 'https://github.com/Pryaxis/TShock/releases'),
+    notes: String(rel.body || '').slice(0, 4000),
+    assetName: winAsset?.name || null,
+    assetUrl: winAsset?.browser_download_url || null,
+    assetSize: Number(winAsset?.size || 0),
+  };
+  releaseCache.set('tshock', { at: Date.now(), data: info });
+  return info;
+}
+
+export async function checkTModLoaderRelease(force = false): Promise<RemoteReleaseInfo> {
+  const cached = releaseCache.get('tmodloader');
+  if (!force && cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.data;
+
+  const rel = await fetchJson('https://api.github.com/repos/tModLoader/tModLoader/releases/latest');
+  if (!rel) throw new Error('No tModLoader releases found on GitHub.');
+  const assets: any[] = Array.isArray(rel.assets) ? rel.assets : [];
+  const tmlAsset = assets.find((a) => /^tModLoader\.zip$/i.test(a.name)) || null;
+  const tag = String(rel.tag_name || '');
+  const terrariaMatch = String(rel.name || '').match(/1\.4\.\d+(?:\.\d+)?/);
+
+  const info: RemoteReleaseInfo = {
+    engine: 'tmodloader',
+    version: tag.replace(/^v/i, ''),
+    tag,
+    name: String(rel.name || `tModLoader ${tag}`),
+    terrariaVersion: terrariaMatch ? terrariaMatch[0] : '1.4.4.9',
+    publishedAt: String(rel.published_at || ''),
+    htmlUrl: String(rel.html_url || 'https://github.com/tModLoader/tModLoader/releases'),
+    notes: String(rel.body || '').slice(0, 4000),
+    assetName: tmlAsset?.name || null,
+    assetUrl: tmlAsset?.browser_download_url || null,
+    assetSize: Number(tmlAsset?.size || 0),
+  };
+  releaseCache.set('tmodloader', { at: Date.now(), data: info });
+  return info;
+}
+
+export async function checkAppRelease(currentVersion: string, force = false): Promise<{
+  currentVersion: string;
+  updateAvailable: boolean;
+  latest: RemoteReleaseInfo | null;
+  error?: string;
+}> {
+  const repo = process.env.TSHOCKER_GITHUB_REPO || 'youngtoaster/TShocker';
+  try {
+    const cached = releaseCache.get('app');
+    let info: RemoteReleaseInfo;
+    if (!force && cached && Date.now() - cached.at < CACHE_TTL_MS) {
+      info = cached.data;
+    } else {
+      const rel = await fetchJson(`https://api.github.com/repos/${repo}/releases/latest`);
+      if (!rel) {
+        return { currentVersion, updateAvailable: false, latest: null };
+      }
+      const assets: any[] = Array.isArray(rel.assets) ? rel.assets : [];
+      const exeAsset =
+        assets.find((a) => /setup.*\.exe$/i.test(a.name)) ||
+        assets.find((a) => /\.exe$/i.test(a.name)) ||
+        null;
+      const tag = String(rel.tag_name || '');
+      info = {
+        engine: 'app',
+        version: tag.replace(/^v/i, ''),
+        tag,
+        name: String(rel.name || `TShocker ${tag}`),
+        terrariaVersion: null,
+        publishedAt: String(rel.published_at || ''),
+        htmlUrl: String(rel.html_url || `https://github.com/${repo}/releases`),
+        notes: String(rel.body || '').slice(0, 6000),
+        assetName: exeAsset?.name || null,
+        assetUrl: exeAsset?.browser_download_url || null,
+        assetSize: Number(exeAsset?.size || 0),
+      };
+      releaseCache.set('app', { at: Date.now(), data: info });
+    }
+    return {
+      currentVersion,
+      updateAvailable: compareSemver(info.version, currentVersion) > 0,
+      latest: info,
+    };
+  } catch (err: any) {
+    return {
+      currentVersion,
+      updateAvailable: false,
+      latest: null,
+      error: err.message,
+    };
+  }
+}
+
+export function startDotnetInstallJob(version = '9.0.4'): Promise<string> {
+  const dotnetDir = getDotnetDir();
+  const job = jobManager.create('dotnet-install', `Install .NET ${version} Runtime`, { version });
+
+  (async () => {
+    try {
+      const url = `https://dotnetcli.azureedge.net/dotnet/Runtime/${version}/dotnet-runtime-${version}-win-x64.zip`;
+      const zipPath = path.join(getUpdatesDir(), `dotnet-${version}.zip`);
+
+      job.update({ phase: `Downloading .NET ${version} runtime...`, percent: 2 });
+      await downloadFileWithProgress(url, zipPath, {
+        signal: job.signal,
+        onProgress: (p) => {
+          job.update({
+            phase: `Downloading .NET ${version}...`,
+            percent: p.percent * 0.75,
+            bytesDone: p.bytesDone,
+            bytesTotal: p.bytesTotal,
+            speedBps: p.speedBps,
+            etaSeconds: p.etaSeconds,
+            currentItem: `dotnet-runtime-${version}-win-x64.zip`,
+          });
+        },
+      });
+
+      job.update({ phase: 'Extracting .NET runtime...', percent: 76, speedBps: 0, etaSeconds: null });
+      await extractZipWithProgress(zipPath, dotnetDir, {
+        signal: job.signal,
+        onProgress: (info) => {
+          job.update({
+            phase: `Extracting runtime (${info.done}/${info.total})`,
+            percent: 76 + info.percent * 0.23,
+            currentItem: info.current,
+          });
+        },
+      });
+
+      try { fs.unlinkSync(zipPath); } catch {}
+      const versions = readInstalledVersions();
+      versions.dotnet = { version, installedAt: new Date().toISOString() };
+      writeInstalledVersions(versions);
+      job.done(`.NET ${version} runtime ready.`);
+    } catch (err) {
+      job.fail(err);
+    }
+  })();
+
+  return Promise.resolve(job.id);
+}
+
+export async function startServerEngineInstallOrUpdateJob(
+  engine: ServerEngine,
+  servers: ServerInstance[]
+): Promise<{ jobId: string; release: RemoteReleaseInfo }> {
+  const release = engine === 'tshock' ? await checkTShockRelease(true) : await checkTModLoaderRelease(true);
+  if (!release.assetUrl) {
+    throw new Error(`No downloadable Windows release archive found for ${engine} ${release.tag}.`);
+  }
+
+  const installed = readInstalledVersions();
+  const isUpdate = Boolean(installed[engine].version);
+  const label = isUpdate
+    ? `Update ${engine === 'tshock' ? 'TShock' : 'tModLoader'} to ${release.tag}`
+    : `Install ${engine === 'tshock' ? 'TShock' : 'tModLoader'} ${release.tag}`;
+
+  const job = jobManager.create(isUpdate ? 'server-update' : 'server-install', label, {
+    engine,
+    version: release.version,
+    terrariaVersion: release.terrariaVersion,
+  });
+
+  (async () => {
+    const affectedServers = servers.filter((s) => {
+      const sEngine: ServerEngine = (s as any).engine === 'tmodloader' ? 'tmodloader' : 'tshock';
+      return sEngine === engine && processManager.isRunning(s.id);
+    });
+
+    try {
+      // 1. Gracefully stop running servers on this engine
+      if (affectedServers.length > 0) {
+        job.update({ phase: `Stopping ${affectedServers.length} running server(s) safely...`, percent: 3 });
+        for (const s of affectedServers) {
+          job.log(`Saving and stopping "${s.name}"...`);
+          await processManager.stop(s);
+        }
+      }
+
+      // 2. Ensure portable .NET runtime for TShock if neither system nor portable is present
+      if (engine === 'tshock' && !processManager.findDotnetExecutable()) {
+        const dotnetVer = '9.0.4';
+        const dotnetUrl = `https://dotnetcli.azureedge.net/dotnet/Runtime/${dotnetVer}/dotnet-runtime-${dotnetVer}-win-x64.zip`;
+        const dotnetZip = path.join(getUpdatesDir(), `dotnet-${dotnetVer}.zip`);
+        job.update({ phase: `Downloading .NET ${dotnetVer} runtime...`, percent: 5 });
+        job.log(`Installing portable .NET ${dotnetVer} runtime silently...`);
+        await downloadFileWithProgress(dotnetUrl, dotnetZip, {
+          signal: job.signal,
+          onProgress: (p) => {
+            job.update({
+              phase: `Downloading .NET ${dotnetVer} runtime...`,
+              percent: 5 + p.percent * 0.25,
+              bytesDone: p.bytesDone,
+              bytesTotal: p.bytesTotal,
+              speedBps: p.speedBps,
+              etaSeconds: p.etaSeconds,
+              currentItem: `dotnet-runtime-${dotnetVer}-win-x64.zip`,
+            });
+          },
+        });
+        job.update({ phase: 'Extracting .NET runtime...', percent: 30, speedBps: 0, etaSeconds: null });
+        await extractZipWithProgress(dotnetZip, getDotnetDir(), {
+          signal: job.signal,
+          onProgress: (info) => {
+            job.update({
+              phase: `Extracting .NET (${info.done}/${info.total})`,
+              percent: 30 + info.percent * 0.1,
+              currentItem: info.current,
+            });
+          },
+        });
+        try { fs.unlinkSync(dotnetZip); } catch {}
+        const vNow = readInstalledVersions();
+        vNow.dotnet = { version: dotnetVer, installedAt: new Date().toISOString() };
+        writeInstalledVersions(vNow);
+      }
+
+      // 3. Download latest dedicated server zip
+      const zipPath = path.join(getUpdatesDir(), release.assetName || `${engine}-${release.version}.zip`);
+      const dlStart = 40;
+      const dlSpan = 40;
+      job.update({ phase: `Downloading ${release.name}...`, percent: dlStart });
+      job.log(`Downloading ${release.assetUrl}`);
+
+      await downloadFileWithProgress(release.assetUrl!, zipPath, {
+        signal: job.signal,
+        onProgress: (p) => {
+          job.update({
+            phase: `Downloading ${engine === 'tshock' ? 'TShock' : 'tModLoader'} ${release.tag}...`,
+            percent: dlStart + (p.percent / 100) * dlSpan,
+            bytesDone: p.bytesDone,
+            bytesTotal: p.bytesTotal || release.assetSize,
+            speedBps: p.speedBps,
+            etaSeconds: p.etaSeconds,
+            currentItem: release.assetName || '',
+          });
+        },
+      });
+
+      // 4. Extract over engine directory while preserving user data folders
+      const engineDir = getEngineDir(engine);
+      job.update({ phase: `Extracting ${engine === 'tshock' ? 'TShock' : 'tModLoader'}...`, percent: 80, speedBps: 0, etaSeconds: null });
+      await extractZipWithProgress(zipPath, engineDir, {
+        signal: job.signal,
+        skipPaths: ['worlds', 'tshock/config.json', 'tshock/tshock.sqlite', 'Mods'],
+        onProgress: (info) => {
+          job.update({
+            phase: `Extracting files (${info.done}/${info.total})`,
+            percent: 80 + info.percent * 0.17,
+            currentItem: info.current,
+          });
+        },
+      });
+
+      try { fs.unlinkSync(zipPath); } catch {}
+
+      // 5. Record installed version
+      const versions = readInstalledVersions();
+      versions[engine] = {
+        version: release.version,
+        terrariaVersion: release.terrariaVersion,
+        installedAt: new Date().toISOString(),
+      };
+      writeInstalledVersions(versions);
+
+      // Update server metadata
+      for (const s of servers) {
+        const sEngine: ServerEngine = (s as any).engine === 'tmodloader' ? 'tmodloader' : 'tshock';
+        if (sEngine === engine) {
+          s.install.tshockVersion = release.version;
+        }
+      }
+
+      // 6. Restart servers that were running before the update
+      if (affectedServers.length > 0) {
+        job.update({ phase: 'Restarting servers...', percent: 98 });
+        for (const s of affectedServers) {
+          job.log(`Restarting "${s.name}"...`);
+          processManager.start(s);
+        }
+      }
+
+      job.done(
+        `${engine === 'tshock' ? 'TShock' : 'tModLoader'} ${release.tag}${release.terrariaVersion ? ` (Terraria ${release.terrariaVersion})` : ''} installed.`
+      );
+    } catch (err) {
+      job.fail(err);
+    }
+  })();
+
+  return { jobId: job.id, release };
+}
+
+export async function startAppUpdateDownloadJob(currentVersion: string): Promise<{
+  jobId: string;
+  release: RemoteReleaseInfo;
+}> {
+  const check = await checkAppRelease(currentVersion, true);
+  if (!check.latest || !check.latest.assetUrl) {
+    throw new Error('No Windows EXE installer found in the latest GitHub release.');
+  }
+
+  const release = check.latest;
+  const destPath = path.join(getUpdatesDir(), release.assetName || `TShocker-Setup-${release.version}.exe`);
+  const job = jobManager.create('app-update', `Download TShocker ${release.tag}`, {
+    version: release.version,
+    installerPath: destPath,
+  });
+
+  (async () => {
+    try {
+      job.update({ phase: `Downloading ${release.assetName}...`, percent: 2 });
+      const bytes = await downloadFileWithProgress(release.assetUrl!, destPath, {
+        signal: job.signal,
+        onProgress: (p) => {
+          job.update({
+            phase: `Downloading TShocker ${release.tag}...`,
+            percent: p.percent,
+            bytesDone: p.bytesDone,
+            bytesTotal: p.bytesTotal || release.assetSize,
+            speedBps: p.speedBps,
+            etaSeconds: p.etaSeconds,
+            currentItem: release.assetName || 'installer.exe',
+          });
+        },
+      });
+      if (bytes < 100000) {
+        throw new Error('Downloaded installer file appears incomplete.');
+      }
+      job.done('Ready to install update. Click "Install & Restart" to finish.', {
+        installerPath: destPath,
+        readyToInstall: true,
+        version: release.version,
+      });
+    } catch (err) {
+      job.fail(err);
+    }
+  })();
+
+  return { jobId: job.id, release };
+}

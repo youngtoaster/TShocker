@@ -75,11 +75,31 @@ export interface AuthedStudioRequest extends Request {
   studioUser?: StudioSession;
 }
 
+export function isDesktopMode(): boolean {
+  return process.env.TSHOCKER_DESKTOP === '1';
+}
+
+export function isLoopbackRequest(req: Request): boolean {
+  const ip = String(req.socket?.remoteAddress || req.ip || '').toLowerCase();
+  return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+}
+
 export function requireStudioAuth(req: AuthedStudioRequest, res: Response, next: NextFunction) {
   const session = getSessionFromRequest(req);
-  if (!session) {
-    return res.status(401).json({ error: 'Authentication required. Please sign in to TShocker Studio.' });
+  if (session) {
+    req.studioUser = session;
+    return next();
   }
-  req.studioUser = session;
-  return next();
+  // In Windows desktop mode, local loopback requests from the app window are auto-trusted as owner
+  if (isDesktopMode() && isLoopbackRequest(req)) {
+    req.studioUser = {
+      token: 'desktop-local',
+      username: 'Desktop Host',
+      role: 'owner',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + SESSION_TTL_MS,
+    };
+    return next();
+  }
+  return res.status(401).json({ error: 'Authentication required. Please sign in to TShocker Studio.' });
 }

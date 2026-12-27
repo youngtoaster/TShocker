@@ -72,3 +72,8 @@ scripts/ssh_private_key
 
 .idea/
 data/
+node_modules/
+dist/
+dist-server/
+release/
+

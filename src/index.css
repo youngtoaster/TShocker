@@ -7,31 +7,31 @@
     --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
     --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
-    /* Terraria Forest Day (Light) */
-    --t-bg: #f4f1ea;
-    --t-surface: #fffdf8;
-    --t-surface-alt: #ebe6da;
-    --t-border: #d5cebd;
-    --t-text: #1c241d;
-    --t-muted: #586153;
-    --t-emerald: #15803d;
+    /* Daylight Forge (Light) */
+    --t-bg: #f3f1ec;
+    --t-surface: #fbfaf7;
+    --t-surface-alt: #eae6dd;
+    --t-border: #d6d0c4;
+    --t-text: #151b17;
+    --t-muted: #586058;
+    --t-accent: #147a52;
     --t-gold: #b45309;
-    --t-mana: #0284c7;
+    --t-sky: #0284c7;
     --t-crimson: #be123c;
   }
 
   .dark {
-    /* Terraria Underground Sanctuary (Dark) */
-    --t-bg: #0c1218;
-    --t-surface: #131c26;
-    --t-surface-alt: #0f1720;
-    --t-border: #253344;
-    --t-text: #e6edf3;
-    --t-muted: #8ea0b5;
-    --t-emerald: #34d399;
-    --t-gold: #fbbf24;
-    --t-mana: #38bdf8;
-    --t-crimson: #fb7185;
+    /* Obsidian Sanctuary (Dark) — quiet graphite-slate ramp */
+    --t-bg: #0d1117;
+    --t-surface: #131922;
+    --t-surface-alt: #0f141c;
+    --t-border: rgba(230, 237, 243, 0.09);
+    --t-text: #e8edf3;
+    --t-muted: #8b98a9;
+    --t-accent: #2ec48c;
+    --t-gold: #f0b23a;
+    --t-sky: #4ba3e3;
+    --t-crimson: #f26d7d;
   }
 
   html,
@@ -57,30 +57,30 @@
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+
+  /* Quiet native scrollbars */
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: rgba(139, 152, 169, 0.28);
+    border-radius: 4px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(139, 152, 169, 0.45);
+  }
 }
 
-/* Subtle Terraria forged-frame bevel utility */
 .terraria-panel {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45);
-}
-
-.dark .terraria-panel {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  border-color: var(--t-border);
 }
 
 .terraria-btn-primary {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 1px 2px rgba(0, 0, 0, 0.2);
-}
-
-.terraria-sky-bg {
-  background-image: radial-gradient(circle at 12% 0%, rgba(52, 211, 153, 0.09), transparent 38%),
-    radial-gradient(circle at 88% 0%, rgba(56, 189, 248, 0.08), transparent 34%);
-}
-
-.dark .terraria-sky-bg {
-  background-image: radial-gradient(circle at 12% 0%, rgba(52, 211, 153, 0.12), transparent 40%),
-    radial-gradient(circle at 88% 0%, rgba(56, 189, 248, 0.1), transparent 36%),
-    radial-gradient(circle at 50% 100%, rgba(251, 191, 36, 0.04), transparent 45%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 
 @media (prefers-reduced-motion: reduce) {

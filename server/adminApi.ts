@@ -1,6 +1,6 @@
 import express from 'express';
 import crypto from 'node:crypto';
-import { appStore, TSHOCK_VERSION, TERRARIA_VERSION } from './store.ts';
+import { appStore, APP_VERSION, TSHOCK_VERSION, TERRARIA_VERSION } from './store.ts';
 import type { ServerInstance } from './store.ts';
 import { executeCommand } from './commands.ts';
 import { PERMISSION_CATALOG, PERMISSION_CATEGORIES } from './permissions.ts';
@@ -8,11 +8,15 @@ import { generateInstallArtifacts } from './installer.ts';
 import { REST_ROUTE_CATALOG } from './restRouter.ts';
 import { SERVER_PRESETS, getPresetById } from './presets.ts';
 import { proxyTShockRequest, syncRemoteServerState, validateRemoteUrl } from './remoteProxy.ts';
+import { processManager } from './processManager.ts';
+import { createDesktopRoutes } from './desktopRoutes.ts';
 import {
   createStudioSession,
   getAuthMode,
   getSessionFromRequest,
   hasEnvPasscode,
+  isDesktopMode,
+  isLoopbackRequest,
   isSetupRequired,
   requireStudioAuth,
   revokeStudioSession,
@@ -48,6 +52,16 @@ export function createAdminApiRouter() {
   // =========================================================================
   router.get('/auth/status', (req, res) => {
     const session = getSessionFromRequest(req);
+    if (!session && isDesktopMode() && isLoopbackRequest(req)) {
+      return res.json({
+        mode: 'desktop',
+        setupRequired: false,
+        hasPasscodeOverride: false,
+        adminCount: appStore.studioAdmins.size,
+        authenticated: true,
+        user: { username: 'Desktop Host', role: 'owner' },
+      });
+    }
     res.json({
       mode: getAuthMode(),
       setupRequired: isSetupRequired(),
@@ -204,9 +218,11 @@ export function createAdminApiRouter() {
   // 3. AUTHENTICATED STUDIO MANAGEMENT API
   // =========================================================================
   router.use(requireStudioAuth);
+  router.use(createDesktopRoutes());
 
   router.get('/meta', (_req, res) => {
     res.json({
+      appVersion: APP_VERSION,
       tshockVersion: TSHOCK_VERSION,
       terrariaVersion: TERRARIA_VERSION,
       permissionCategories: PERMISSION_CATEGORIES,
@@ -270,6 +286,7 @@ export function createAdminApiRouter() {
       const preset = body.presetId ? getPresetById(String(body.presetId)) : undefined;
       const server = appStore.createServer({
         name,
+        engine: body.engine === 'tmodloader' ? 'tmodloader' : 'tshock',
         worldName: body.worldName ? String(body.worldName).trim() : undefined,
         port: Number.parseInt(body.port, 10) || 7777,
         restPort: Number.parseInt(body.restPort, 10) || 7878,
@@ -351,20 +368,35 @@ export function createAdminApiRouter() {
       }
     }
     if (action === 'start') {
-      server.status = 'running';
-      server.startedAt = Date.now();
-      server.addLog('info', 'Power', 'Server started.');
+      const result = processManager.start(server);
+      if (!result.ok) {
+        server.addLog('error', 'Power', result.error || 'Could not start server.');
+        appStore.scheduleSave();
+        return res.status(409).json({ error: result.error, server: server.toDetail() });
+      }
+      server.addLog('info', 'Power', `Started ${server.engine === 'tmodloader' ? 'tModLoader' : 'TShock'} server (PID ${result.pid}).`);
     } else if (action === 'stop') {
-      server.status = 'stopped';
+      if (processManager.isRunning(server.id)) {
+        await processManager.stop(server);
+      } else {
+        server.status = 'stopped';
+      }
       server.world.lastSavedAt = new Date().toISOString();
-      server.addLog('warn', 'Power', 'Server saved and stopped.');
     } else if (action === 'restart') {
-      server.status = 'running';
-      server.startedAt = Date.now();
-      server.world.lastSavedAt = new Date().toISOString();
-      server.addLog('info', 'Power', 'Server restarted.');
+      if (processManager.isRunning(server.id)) {
+        await processManager.stop(server);
+      }
+      const result = processManager.start(server);
+      if (!result.ok) {
+        return res.status(409).json({ error: result.error, server: server.toDetail() });
+      }
+      server.addLog('info', 'Power', `Restarted server (PID ${result.pid}).`);
     } else if (action === 'reload') {
-      server.addLog('info', 'Server', 'Configuration, permissions, and regions reloaded.');
+      if (processManager.isRunning(server.id)) {
+        processManager.sendCommand(server, server.engine === 'tshock' ? 'reload' : 'help');
+      } else {
+        server.addLog('info', 'Server', 'Configuration, permissions, and regions reloaded.');
+      }
     } else {
       return res.status(400).json({ error: 'Invalid power action.' });
     }
@@ -623,6 +655,13 @@ export function createAdminApiRouter() {
       server.addLog('error', 'Remote', pr.error || 'Command failed on remote server.');
       appStore.scheduleSave();
       return res.status(502).json({ error: pr.error || 'Command failed on remote server.', server: server.toDetail() });
+    }
+
+    if (server.mode !== 'remote' && processManager.isRunning(server.id)) {
+      const normalized = cmd.startsWith('/') ? cmd.slice(1) : cmd;
+      processManager.sendCommand(server, normalized);
+      appStore.scheduleSave();
+      return res.json({ output: [`Sent to live process: ${normalized}`], server: server.toDetail(), live: true });
     }
 
     const output = executeCommand(server, cmd, req.body?.sender || 'Console');

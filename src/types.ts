@@ -1,12 +1,186 @@
+export type ServerEngine = 'tshock' | 'tmodloader';
+export type RuntimeStatus = 'stopped' | 'starting' | 'running' | 'stopping' | 'crashed';
+
 export type NavTab =
   | 'overview'
-  | 'install'
+  | 'modpacks'
+  | 'updates'
   | 'console'
   | 'moderation'
   | 'access'
   | 'world'
   | 'config'
-  | 'plugins';
+  | 'plugins'
+  | 'install';
+
+export interface DesktopSettings {
+  minimizeToTray: boolean;
+  startWithWindows: boolean;
+  autoCheckUpdates: boolean;
+}
+
+export interface DesktopInfo {
+  isDesktop: boolean;
+  version: string;
+  dataRoot: string;
+  platform: string;
+  settings: DesktopSettings;
+}
+
+export interface DesktopBridge {
+  isDesktop: boolean;
+  getInfo: () => Promise<DesktopInfo>;
+  updateSettings: (patch: Partial<DesktopSettings>) => Promise<DesktopSettings>;
+  openExternal: (url: string) => Promise<boolean>;
+  openFolder: (targetPath?: string) => Promise<string>;
+  pickFiles: (opts?: { title?: string; filters?: Array<{ name: string; extensions: string[] }> }) => Promise<string[]>;
+  setTrayStatus: (text: string) => Promise<boolean>;
+  minimizeToTray: () => Promise<boolean>;
+  installAppUpdate: (installerPath: string) => Promise<boolean>;
+  quitApp: () => Promise<boolean>;
+  onOpenUpdates: (cb: () => void) => () => void;
+}
+
+declare global {
+  interface Window {
+    tshockerDesktop?: DesktopBridge;
+  }
+}
+
+export type JobKind =
+  | 'server-install'
+  | 'server-update'
+  | 'dotnet-install'
+  | 'modpack-install'
+  | 'modpack-update'
+  | 'steamcmd-install'
+  | 'app-update'
+  | 'backup';
+
+export interface JobState {
+  id: string;
+  kind: JobKind;
+  title: string;
+  phase: string;
+  percent: number;
+  bytesDone: number;
+  bytesTotal: number;
+  speedBps: number;
+  etaSeconds: number | null;
+  currentItem: string;
+  status: 'running' | 'done' | 'error' | 'cancelled';
+  error: string | null;
+  meta: Record<string, any>;
+  logs: Array<{ ts: string; msg: string }>;
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+export interface RemoteReleaseInfo {
+  engine: ServerEngine | 'app';
+  version: string;
+  tag: string;
+  name: string;
+  terrariaVersion: string | null;
+  publishedAt: string;
+  htmlUrl: string;
+  notes: string;
+  assetName: string | null;
+  assetUrl: string | null;
+  assetSize: number;
+}
+
+export interface EngineUpdateStatus {
+  installedOnDisk: boolean;
+  installedVersion: string | null;
+  installedTerrariaVersion: string | null;
+  latest: RemoteReleaseInfo | null;
+  updateAvailable: boolean;
+  error: string | null;
+}
+
+export interface UpdateStatusResponse {
+  checkedAt: string;
+  dotnetReady: boolean;
+  installed: {
+    tshock: { version: string | null; terrariaVersion: string | null; installedAt: string | null };
+    tmodloader: { version: string | null; terrariaVersion: string | null; installedAt: string | null };
+    dotnet: { version: string | null; installedAt: string | null };
+  };
+  engines: {
+    tshock: EngineUpdateStatus;
+    tmodloader: EngineUpdateStatus;
+  };
+  app: {
+    currentVersion: string;
+    updateAvailable: boolean;
+    latest: RemoteReleaseInfo | null;
+    error?: string;
+  };
+}
+
+export interface OnlineModpack {
+  id: string;
+  title: string;
+  summary: string;
+  description: string;
+  previewUrl: string;
+  creatorId: string;
+  tags: string[];
+  views: number;
+  favorited: number;
+  modCount: number;
+  timeUpdated: string;
+  sourceUrl: string;
+  source: 'steam-workshop';
+  curated?: boolean;
+}
+
+export interface ModpackModItem {
+  id: string;
+  title: string;
+  description: string;
+  previewUrl: string;
+  fileSize: number;
+  timeUpdated: string;
+  tags: string[];
+  favorited: number;
+  subscriptions: number;
+}
+
+export interface InstalledModpackRecord {
+  id: string;
+  title: string;
+  previewUrl: string;
+  sourceUrl: string;
+  installedAt: string;
+  updatedAt: string;
+  remoteTimeUpdated: string;
+  modCount: number;
+  installedModFiles: string[];
+  missingMods: string[];
+  mods: Array<{ id: string; title: string; timeUpdated: string; fileSize: number }>;
+  active: boolean;
+  updateAvailable?: boolean;
+  latestTimeUpdated?: string;
+  latestModCount?: number;
+}
+
+export interface SystemInfo {
+  appVersion: string;
+  platform: string;
+  arch: string;
+  dataRoot: string;
+  tshockDir: string;
+  tmodloaderDir: string;
+  dotnetDir: string;
+  steamCmdInstalled: boolean;
+  steamCmdDir: string;
+  localSteamWorkshopDirs: string[];
+  dotnetDetected: boolean;
+  dotnetPath: string | null;
+  runningServers: string[];
+}
 
 export interface PermissionNode {
   node: string;
@@ -34,7 +208,7 @@ export interface ServerPresetMeta {
 }
 
 export interface StudioAuthStatus {
-  mode: 'setup' | 'passcode' | 'accounts';
+  mode: 'setup' | 'passcode' | 'accounts' | 'desktop';
   setupRequired: boolean;
   hasPasscodeOverride: boolean;
   adminCount: number;
@@ -51,6 +225,7 @@ export interface StudioAdminSummary {
 }
 
 export interface AppMeta {
+  appVersion?: string;
   tshockVersion: string;
   terrariaVersion: string;
   permissionCategories: string[];
@@ -67,6 +242,9 @@ export interface AppMeta {
 export interface ServerSummary {
   id: string;
   name: string;
+  engine: ServerEngine;
+  runtimeStatus: RuntimeStatus;
+  pid: number | null;
   mode: 'managed' | 'remote';
   remoteUrl: string;
   hasRemoteToken: boolean;

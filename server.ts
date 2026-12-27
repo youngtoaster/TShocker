@@ -1,22 +1,39 @@
 import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { createServer as createViteServer } from 'vite';
+import http from 'node:http';
 import { createAdminApiRouter } from './server/adminApi.ts';
 import { createRestRouter } from './server/restRouter.ts';
-import { TSHOCK_VERSION, TERRARIA_VERSION } from './server/store.ts';
+import { appStore, APP_VERSION, TSHOCK_VERSION, TERRARIA_VERSION } from './server/store.ts';
+import { processManager } from './server/processManager.ts';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const PORT = Number.parseInt(process.env.PORT || '3000', 10);
-const HOST = '0.0.0.0';
-const isProd = process.env.NODE_ENV === 'production' || fs.existsSync(path.join(__dirname, 'dist', 'index.html'));
+export interface EmbeddedServerOptions {
+  port?: number;
+  host?: string;
+  distDir?: string;
+  isDesktop?: boolean;
+}
 
-async function startServer() {
+export interface EmbeddedServerHandle {
+  url: string;
+  port: number;
+  server: http.Server;
+  shutdown: () => Promise<void>;
+}
+
+export async function startEmbeddedServer(opts: EmbeddedServerOptions = {}): Promise<EmbeddedServerHandle> {
+  if (opts.isDesktop) {
+    process.env.TSHOCKER_DESKTOP = '1';
+  }
+
+  const host = opts.host || (opts.isDesktop ? '127.0.0.1' : '0.0.0.0');
+  const desiredPort = opts.port ?? (Number.parseInt(process.env.PORT || '3000', 10) || 3000);
+  const distDir = opts.distDir || path.resolve(process.cwd(), 'dist');
+  const isProd = process.env.NODE_ENV === 'production' || opts.isDesktop || fs.existsSync(path.join(distDir, 'index.html'));
+
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '4mb' }));
   app.use(express.urlencoded({ extended: true }));
 
   // GUI Management API
@@ -27,13 +44,13 @@ async function startServer() {
   app.use(restRouter);
 
   if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.join(__dirname, 'dist');
     app.use(express.static(distDir));
     app.get('*', (req, res, next) => {
       if (
@@ -56,22 +73,60 @@ async function startServer() {
     res.status(500).json({ status: '500', error: 'Internal server error.' });
   });
 
-  app.listen(PORT, HOST, () => {
-    console.log(`TShocker Studio (TShock ${TSHOCK_VERSION} / Terraria ${TERRARIA_VERSION}) listening on http://${HOST}:${PORT}`);
+  const server = http.createServer(app);
+  const actualPort = await new Promise<number>((resolve, reject) => {
+    const onError = (err: any) => {
+      if (err?.code === 'EADDRINUSE' && opts.isDesktop && desiredPort !== 0) {
+        server.listen(0, host);
+      } else {
+        reject(err);
+      }
+    };
+    server.once('error', onError);
+    server.listen(desiredPort, host, () => {
+      server.removeListener('error', onError);
+      const addr = server.address();
+      resolve(typeof addr === 'object' && addr ? addr.port : desiredPort);
+    });
   });
 
-  const flushAndExit = () => {
+  const url = `http://${host}:${actualPort}`;
+  console.log(`TShocker v${APP_VERSION} (TShock ${TSHOCK_VERSION} / Terraria ${TERRARIA_VERSION}) listening on ${url}`);
+
+  const shutdown = async () => {
     try {
-      import('./server/store.ts').then((m) => m.appStore.saveNow()).finally(() => process.exit(0));
-    } catch {
-      process.exit(0);
-    }
+      await processManager.stopAll();
+    } catch {}
+    try {
+      appStore.saveNow();
+    } catch {}
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      setTimeout(resolve, 1500);
+    });
   };
-  process.once('SIGINT', flushAndExit);
-  process.once('SIGTERM', flushAndExit);
+
+  return { url, port: actualPort, server, shutdown };
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start TShocker server:', err);
-  process.exit(1);
-});
+// Run directly when executed from CLI (not imported by Electron bundle)
+const isDirectMain =
+  typeof process !== 'undefined' &&
+  process.argv[1] &&
+  /server\.(ts|js|cjs|mjs)$/i.test(process.argv[1]) &&
+  !process.versions?.electron;
+
+if (isDirectMain) {
+  startEmbeddedServer()
+    .then((handle) => {
+      const exitClean = () => {
+        handle.shutdown().finally(() => process.exit(0));
+      };
+      process.once('SIGINT', exitClean);
+      process.once('SIGTERM', exitClean);
+    })
+    .catch((err) => {
+      console.error('Failed to start TShocker server:', err);
+      process.exit(1);
+    });
+}

@@ -39,6 +39,21 @@ export default function ConsoleView({ server, pollIntervalMs, onRefresh, onNotif
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [server.logs.length]);
 
+  // Real-time SSE log stream from the headless dedicated server (zero popup terminals)
+  useEffect(() => {
+    if (server.mode === 'remote') return;
+    const es = new EventSource(`/api/servers/${server.id}/logs/stream`);
+    es.addEventListener('log', () => {
+      onRefresh();
+    });
+    es.addEventListener('status', () => {
+      onRefresh();
+    });
+    return () => {
+      es.close();
+    };
+  }, [server.id, server.mode]);
+
   const execute = async (cmdText: string) => {
     const trimmed = cmdText.trim();
     if (!trimmed) return;
