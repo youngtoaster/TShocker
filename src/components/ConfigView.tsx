@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Save, Download, Upload, X } from 'lucide-react';
+import { Save, Download, Upload, X, ExternalLink } from 'lucide-react';
 import type { ServerDetail } from '../types';
-import { apiFetch, downloadTextFile, parseTerrariaColoredLine } from '../lib/api';
+import { apiFetch, downloadTextFile, openExternalUrl, parseTerrariaColoredLine } from '../lib/api';
 
 interface ConfigViewProps {
   server: ServerDetail;
@@ -312,10 +312,43 @@ export default function ConfigView({ server, onRefresh, onNotify }: ConfigViewPr
       )}
 
       {subTab === 'ssc' && (
-        <section className="border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] p-5 space-y-4 terraria-panel">
-          <h2 className="text-sm font-semibold text-[#151b17] dark:text-[#e8edf3]">
-            Server-side characters (sscconfig.json)
-          </h2>
+        <section className="border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] p-5 space-y-5 terraria-panel">
+          <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-[#d6d0c4] dark:border-white/10">
+            <div className="space-y-1 max-w-xl">
+              <h2 className="text-sm font-semibold text-[#151b17] dark:text-[#e8edf3]">
+                Server-side characters (SSC)
+              </h2>
+              <p className="text-xs text-[#586058] dark:text-[#8b98a9]">
+                Stores player inventories, health, mana, and stats inside TShock&apos;s server database instead of on each player&apos;s PC. Writes to <code className="font-mono">sscconfig.json</code>.
+              </p>
+            </div>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => openExternalUrl('https://tshock.readme.io/docs/server-side-character-config')}
+                className="inline-flex items-center gap-1 text-xs text-[#586058] dark:text-[#8b98a9] hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                Docs
+              </button>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(ssc.Enabled)}
+                onClick={() => {
+                  setIsDirty(true);
+                  setSsc((prev) => ({ ...prev, Enabled: !Boolean(prev.Enabled) }));
+                }}
+                className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${
+                  ssc.Enabled
+                    ? 'border-emerald-500/50 bg-emerald-600 text-white'
+                    : 'border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#586058] dark:text-[#8b98a9]'
+                }`}
+              >
+                {ssc.Enabled ? 'SSC Enabled' : 'SSC Disabled'}
+              </button>
+            </div>
+          </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             <label className="flex items-center justify-between px-3 py-2.5 rounded-lg border border-[#d6d0c4] dark:border-white/10 cursor-pointer">
               <span className="font-mono text-xs text-[#151b17] dark:text-[#d5e0ec]">Enabled</span>

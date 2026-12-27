@@ -817,6 +817,55 @@ export default function OverviewView({
                 tModLoader
               </button>
             </div>
+            <div className="flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117]">
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-[#151b17] dark:text-[#e8edf3]">
+                  Server-side characters (SSC)
+                </p>
+                <p className="text-[11px] text-[#586058] dark:text-[#8b98a9]">
+                  {server.engine === 'tshock'
+                    ? server.ssc?.Enabled
+                      ? 'Enabled — characters saved on server'
+                      : 'Disabled — players keep local characters'
+                    : 'TShock engine only'}
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(server.ssc?.Enabled)}
+                disabled={busy}
+                onClick={async () => {
+                  const next = !Boolean(server.ssc?.Enabled);
+                  setBusy(true);
+                  try {
+                    await apiFetch(`/api/servers/${server.id}/ssc`, {
+                      method: 'PUT',
+                      body: JSON.stringify({ ssc: { Enabled: next } }),
+                    });
+                    onNotify(
+                      `Server-Side Characters ${next ? 'enabled' : 'disabled'}.${
+                        server.engine === 'tshock' && server.status === 'running' ? ' Restart TShock to apply cleanly.' : ''
+                      }`
+                    );
+                    onRefresh();
+                  } catch (err: any) {
+                    onNotify(err.message, 'error');
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-50 ${
+                  server.ssc?.Enabled ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-white/15'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 rounded-full bg-white transition-transform ${
+                    server.ssc?.Enabled ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
             <div className="flex flex-col gap-2 pt-1">
               <button
                 onClick={() => onNavigate('modpacks')}

@@ -1,5 +1,8 @@
 import express from 'express';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { getServerDir } from './paths.ts';
 import { appStore, APP_VERSION, TSHOCK_VERSION, TERRARIA_VERSION } from './store.ts';
 import type { ServerInstance } from './store.ts';
 import { executeCommand } from './commands.ts';
@@ -611,7 +614,16 @@ export function createAdminApiRouter() {
     const incoming = req.body?.ssc;
     if (!incoming || typeof incoming !== 'object') return res.status(400).json({ error: 'Invalid SSC object.' });
     server.ssc = { ...server.ssc, ...incoming };
-    server.addLog('info', 'SSC', 'Updated sscconfig.json settings.');
+    // Write sscconfig.json straight to disk immediately
+    try {
+      const tshockDir = path.join(getServerDir(server.id), 'tshock');
+      fs.mkdirSync(tshockDir, { recursive: true });
+      fs.writeFileSync(path.join(tshockDir, 'sscconfig.json'), JSON.stringify({ Settings: server.ssc }, null, 2), 'utf8');
+    } catch {}
+    if (server.engine === 'tshock' && processManager.isRunning(server.id)) {
+      processManager.sendCommand(server, 'reload');
+    }
+    server.addLog('info', 'SSC', `Server-Side Characters ${server.ssc.Enabled ? 'enabled' : 'disabled'} (saved sscconfig.json).`);
     appStore.saveNow();
     res.json({ ssc: server.ssc });
   });
