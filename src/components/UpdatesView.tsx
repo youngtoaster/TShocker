@@ -19,6 +19,7 @@ interface UpdatesViewProps {
   updates: UpdateStatusResponse | null;
   jobs: JobState[];
   onRefreshUpdates: (force?: boolean) => Promise<void>;
+  onStartAppUpdate: () => Promise<void>;
   onInstallAppUpdate: (installerPath: string) => void;
   onNotify: (msg: string, type?: 'success' | 'error') => void;
 }
@@ -27,6 +28,7 @@ export default function UpdatesView({
   updates,
   jobs,
   onRefreshUpdates,
+  onStartAppUpdate,
   onInstallAppUpdate,
   onNotify,
 }: UpdatesViewProps) {
@@ -80,12 +82,7 @@ export default function UpdatesView({
   };
 
   const handleDownloadAppUpdate = async () => {
-    try {
-      await apiFetch('/api/updates/app/download', { method: 'POST' });
-      onNotify('Downloading latest TShocker Windows installer...');
-    } catch (err: any) {
-      onNotify(err.message, 'error');
-    }
+    await onStartAppUpdate();
   };
 
   const updatePref = async (patch: Partial<DesktopSettings>) => {
@@ -137,7 +134,7 @@ export default function UpdatesView({
                 TShocker desktop app
               </h2>
               <span className="font-mono text-xs text-[#586058] dark:text-[#8b98a9]">
-                v{updates?.app.currentVersion || '7.0.0'}
+                v{updates?.app.currentVersion || '7.2.1'}
               </span>
               {updates?.app.updateAvailable ? (
                 <span className="text-xs font-medium text-amber-600 dark:text-amber-400">

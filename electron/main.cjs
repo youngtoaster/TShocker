@@ -295,16 +295,17 @@ ipcMain.handle('tshocker:install-app-update', async (_evt, installerPath) => {
   if (typeof installerPath !== 'string' || !fs.existsSync(installerPath)) {
     throw new Error('Installer file not found.');
   }
-  // Launch NSIS installer silently and quit so it overwrites and relaunches cleanly
+  // Stop servers cleanly, release single-instance lock, launch NSIS silent installer + force-run
   isQuitting = true;
   await shutdownCleanly();
+  try { app.releaseSingleInstanceLock(); } catch {}
   const child = spawn(installerPath, ['/S', '--force-run'], {
     detached: true,
     stdio: 'ignore',
     windowsHide: true,
   });
   child.unref();
-  app.quit();
+  setTimeout(() => app.quit(), 150);
   return true;
 });
 

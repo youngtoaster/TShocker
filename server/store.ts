@@ -8,7 +8,7 @@ import type { ServerPreset } from './presets.ts';
 import { getDataRoot } from './paths.ts';
 import { processManager, type ServerEngine } from './processManager.ts';
 
-export const APP_VERSION = '7.2.0';
+export const APP_VERSION = '7.2.1';
 export const TSHOCK_VERSION = '6.2.1';
 export const TERRARIA_VERSION = '1.4.5.8';
 

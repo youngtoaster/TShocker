@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   LayoutDashboard,
   Package,
@@ -85,6 +85,8 @@ export default function App() {
   // Live jobs + GitHub/server updates
   const [jobs, setJobs] = useState<JobState[]>([]);
   const [updates, setUpdates] = useState<UpdateStatusResponse | null>(null);
+  const autoInstallJobIdRef = useRef<string | null>(null);
+  const autoInstalledTriggeredRef = useRef<string | null>(null);
 
   // New Server Modal
   const [showNewModal, setShowNewModal] = useState(false);
@@ -252,17 +254,62 @@ export default function App() {
     return () => clearInterval(timer);
   }, [studioUser, pollIntervalMs, selectedId, activeServer?.mode, activeServer?.remoteUrl, refreshAll]);
 
-  const handleInstallAppUpdate = async (installerPath: string) => {
+  const handleInstallAppUpdate = useCallback(async (installerPath: string) => {
     if (!window.tshockerDesktop?.installAppUpdate) {
       notify('Run the Windows desktop app to apply automatic updates.', 'error');
       return;
     }
     try {
+      notify('Installing update and restarting TShocker...');
       await window.tshockerDesktop.installAppUpdate(installerPath);
     } catch (err: any) {
       notify(err.message || 'Failed to launch installer', 'error');
     }
-  };
+  }, [notify]);
+
+  const handleStartAppUpdate = useCallback(async () => {
+    const readyJob = jobs.find(
+      (j) => j.kind === 'app-update' && j.status === 'done' && j.meta?.readyToInstall && j.meta?.installerPath
+    );
+    if (readyJob) {
+      await handleInstallAppUpdate(readyJob.meta.installerPath);
+      return;
+    }
+    const runningJob = jobs.find((j) => j.kind === 'app-update' && j.status === 'running');
+    if (runningJob) {
+      autoInstallJobIdRef.current = runningJob.id;
+      notify(`Downloading update (${Math.round(runningJob.percent)}%) — will install & restart automatically.`);
+      return;
+    }
+    try {
+      notify(`Downloading TShocker v${updates?.app.latest?.version || 'latest'} — will auto-install when complete...`);
+      const res = await apiFetch<{ jobId: string }>('/api/updates/app/download', { method: 'POST' });
+      autoInstallJobIdRef.current = res.jobId;
+      refreshJobs();
+    } catch (err: any) {
+      notify(err.message || 'Failed to start update download', 'error');
+    }
+  }, [jobs, updates?.app.latest?.version, handleInstallAppUpdate, notify, refreshJobs]);
+
+  // Auto-install and relaunch as soon as the triggered app-update download finishes
+  useEffect(() => {
+    const targetId = autoInstallJobIdRef.current;
+    if (!targetId) return;
+    const job = jobs.find((j) => j.id === targetId);
+    if (
+      job &&
+      job.status === 'done' &&
+      job.meta?.readyToInstall &&
+      job.meta?.installerPath &&
+      autoInstalledTriggeredRef.current !== job.id
+    ) {
+      autoInstalledTriggeredRef.current = job.id;
+      autoInstallJobIdRef.current = null;
+      handleInstallAppUpdate(job.meta.installerPath);
+    } else if (job && (job.status === 'error' || job.status === 'cancelled')) {
+      autoInstallJobIdRef.current = null;
+    }
+  }, [jobs, handleInstallAppUpdate]);
 
   const handleLogout = async () => {
     try {
@@ -382,7 +429,7 @@ export default function App() {
               TShocker
             </span>
             <span className="font-mono text-[10px] text-[#586058] dark:text-[#6f7e91]">
-              v{meta?.appVersion || '7.2.0'}
+              v{meta?.appVersion || '7.2.1'}
             </span>
           </div>
         </div>
@@ -570,15 +617,27 @@ export default function App() {
                 Browser
               </button>
             )}
-            {updates?.app.updateAvailable && (
-              <button
-                onClick={() => setActiveTab('updates')}
-                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-amber-500/40 bg-amber-500/12 text-amber-700 dark:text-amber-300 cursor-pointer"
-              >
-                <ArrowUpCircle className="w-3.5 h-3.5" />
-                Update v{updates.app.latest?.version}
-              </button>
-            )}
+            {updates?.app.updateAvailable && (() => {
+              const appUpdateJob = jobs.find((j) => j.kind === 'app-update' && j.status === 'running');
+              const appReadyJob = jobs.find(
+                (j) => j.kind === 'app-update' && j.status === 'done' && j.meta?.readyToInstall && j.meta?.installerPath
+              );
+              return (
+                <button
+                  onClick={handleStartAppUpdate}
+                  disabled={Boolean(appUpdateJob)}
+                  className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-amber-500/40 bg-amber-500/12 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 cursor-pointer disabled:opacity-80 whitespace-nowrap"
+                  title="Download and automatically install the latest TShocker update"
+                >
+                  <ArrowUpCircle className="w-3.5 h-3.5" />
+                  {appUpdateJob
+                    ? `Updating ${Math.round(appUpdateJob.percent)}%`
+                    : appReadyJob
+                    ? `Install v${updates.app.latest?.version}`
+                    : `Update v${updates.app.latest?.version}`}
+                </button>
+              );
+            })()}
             <label className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-xs text-[#586058] dark:text-[#8b98a9]">
               <RefreshCw className={`w-3.5 h-3.5 ${pollIntervalMs > 0 ? 'text-emerald-500' : ''}`} />
               <select
@@ -636,6 +695,7 @@ export default function App() {
                   updates={updates}
                   jobs={jobs}
                   onRefreshUpdates={refreshUpdates}
+                  onStartAppUpdate={handleStartAppUpdate}
                   onInstallAppUpdate={handleInstallAppUpdate}
                   onNotify={notify}
                 />
