@@ -1,0 +1,505 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Save, Download, Upload, X } from 'lucide-react';
+import type { ServerDetail } from '../types';
+import { apiFetch, downloadTextFile, parseTerrariaColoredLine } from '../lib/api';
+
+interface ConfigViewProps {
+  server: ServerDetail;
+  onRefresh: () => void;
+  onNotify: (msg: string, type?: 'success' | 'error') => void;
+}
+
+const CONFIG_SECTIONS = [
+  {
+    title: 'Server & networking',
+    fields: [
+      { key: 'ServerName', label: 'ServerName', type: 'text' },
+      { key: 'UseServerName', label: 'UseServerName', type: 'bool' },
+      { key: 'ServerPort', label: 'ServerPort', type: 'number' },
+      { key: 'MaxSlots', label: 'MaxSlots', type: 'number' },
+      { key: 'ReservedSlots', label: 'ReservedSlots', type: 'number' },
+      { key: 'ServerPassword', label: 'ServerPassword', type: 'text' },
+      { key: 'WorldTileProvider', label: 'WorldTileProvider', type: 'select', options: ['constileation', 'heaptile', 'default'] },
+      { key: 'DebugLogs', label: 'DebugLogs', type: 'bool' },
+    ],
+  },
+  {
+    title: 'Backup & save',
+    fields: [
+      { key: 'AutoSave', label: 'AutoSave', type: 'bool' },
+      { key: 'AnnounceSave', label: 'AnnounceSave', type: 'bool' },
+      { key: 'BackupInterval', label: 'BackupInterval (min)', type: 'number' },
+      { key: 'BackupKeepFor', label: 'BackupKeepFor (min)', type: 'number' },
+      { key: 'SaveWorldOnCrash', label: 'SaveWorldOnCrash', type: 'bool' },
+      { key: 'SaveWorldOnLastPlayerExit', label: 'SaveWorldOnLastPlayerExit', type: 'bool' },
+    ],
+  },
+  {
+    title: 'World & gameplay',
+    fields: [
+      { key: 'PvPMode', label: 'PvPMode', type: 'select', options: ['normal', 'always', 'pvpwithnoteam', 'disabled'] },
+      { key: 'ForceTime', label: 'ForceTime', type: 'select', options: ['normal', 'day', 'night'] },
+      { key: 'SpawnProtection', label: 'SpawnProtection', type: 'bool' },
+      { key: 'SpawnProtectionRadius', label: 'SpawnProtectionRadius', type: 'number' },
+      { key: 'DisableBuild', label: 'DisableBuild', type: 'bool' },
+      { key: 'DisableHardmode', label: 'DisableHardmode', type: 'bool' },
+      { key: 'DisableTombstones', label: 'DisableTombstones', type: 'bool' },
+      { key: 'AllowCrimsonCreep', label: 'AllowCrimsonCreep', type: 'bool' },
+      { key: 'AllowCorruptionCreep', label: 'AllowCorruptionCreep', type: 'bool' },
+      { key: 'AllowHallowCreep', label: 'AllowHallowCreep', type: 'bool' },
+      { key: 'MaxHP', label: 'MaxHP', type: 'number' },
+      { key: 'MaxMP', label: 'MaxMP', type: 'number' },
+    ],
+  },
+  {
+    title: 'Security & anti-cheat',
+    fields: [
+      { key: 'RequireLogin', label: 'RequireLogin', type: 'bool' },
+      { key: 'EnableWhitelist', label: 'EnableWhitelist', type: 'bool' },
+      { key: 'MaximumLoginAttempts', label: 'MaximumLoginAttempts', type: 'number' },
+      { key: 'MinimumPasswordLength', label: 'MinimumPasswordLength', type: 'number' },
+      { key: 'BCryptWorkFactor', label: 'BCryptWorkFactor', type: 'number' },
+      { key: 'RangeChecks', label: 'RangeChecks', type: 'bool' },
+      { key: 'TileKillThreshold', label: 'TileKillThreshold', type: 'number' },
+      { key: 'TilePlaceThreshold', label: 'TilePlaceThreshold', type: 'number' },
+      { key: 'ProjectileThreshold', label: 'ProjectileThreshold', type: 'number' },
+      { key: 'MaxDamage', label: 'MaxDamage', type: 'number' },
+    ],
+  },
+  {
+    title: 'REST API & storage',
+    fields: [
+      { key: 'RestApiEnabled', label: 'RestApiEnabled', type: 'bool' },
+      { key: 'RestApiPort', label: 'RestApiPort', type: 'number' },
+      { key: 'EnableTokenEndpointAuthentication', label: 'EnableTokenEndpointAuthentication', type: 'bool' },
+      { key: 'LogRest', label: 'LogRest', type: 'bool' },
+      { key: 'StorageType', label: 'StorageType', type: 'select', options: ['sqlite', 'mysql', 'postgres'] },
+      { key: 'SqliteDBPath', label: 'SqliteDBPath', type: 'text' },
+    ],
+  },
+] as const;
+
+export default function ConfigView({ server, onRefresh, onNotify }: ConfigViewProps) {
+  const [subTab, setSubTab] = useState<'config' | 'ssc' | 'motd' | 'rules'>('config');
+  const [settings, setSettings] = useState<Record<string, any>>(server.settings);
+  const [ssc, setSsc] = useState<Record<string, any>>(server.ssc);
+  const [motdText, setMotdText] = useState(server.motd.join('\n'));
+  const [rulesText, setRulesText] = useState(server.rules.join('\n'));
+  const [saving, setSaving] = useState(false);
+  const [isDirty, setIsDirty] = useState(false);
+  const prevServerIdRef = useRef(server.id);
+
+  // Import modal
+  const [showImport, setShowImport] = useState(false);
+  const [importType, setImportType] = useState<'config.json' | 'sscconfig.json' | 'motd.txt' | 'rules.txt' | 'whitelist.txt' | 'packages.json'>('config.json');
+  const [importText, setImportText] = useState('');
+  const [importing, setImporting] = useState(false);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const serverChanged = prevServerIdRef.current !== server.id;
+    if (serverChanged || !isDirty) {
+      setSettings(server.settings);
+      setSsc(server.ssc);
+      setMotdText(server.motd.join('\n'));
+      setRulesText(server.rules.join('\n'));
+      if (serverChanged) {
+        setIsDirty(false);
+        prevServerIdRef.current = server.id;
+      }
+    }
+  }, [server.id, server.settings, server.ssc, server.motd, server.rules, isDirty]);
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      if (subTab === 'config') {
+        await apiFetch(`/api/servers/${server.id}/config`, { method: 'PUT', body: JSON.stringify({ settings }) });
+        onNotify('Saved config.json to disk.');
+      } else if (subTab === 'ssc') {
+        await apiFetch(`/api/servers/${server.id}/ssc`, { method: 'PUT', body: JSON.stringify({ ssc }) });
+        onNotify('Saved sscconfig.json to disk.');
+      } else if (subTab === 'motd') {
+        await apiFetch(`/api/servers/${server.id}/text-files`, { method: 'PUT', body: JSON.stringify({ motd: motdText }) });
+        onNotify('Saved motd.txt to disk.');
+      } else {
+        await apiFetch(`/api/servers/${server.id}/text-files`, { method: 'PUT', body: JSON.stringify({ rules: rulesText }) });
+        onNotify('Saved rules.txt to disk.');
+      }
+      setIsDirty(false);
+      onRefresh();
+    } catch (err: any) {
+      onNotify(err.message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleFilePick = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const lower = file.name.toLowerCase();
+    if (lower.includes('sscconfig')) setImportType('sscconfig.json');
+    else if (lower.includes('config')) setImportType('config.json');
+    else if (lower.includes('motd')) setImportType('motd.txt');
+    else if (lower.includes('rules')) setImportType('rules.txt');
+    else if (lower.includes('whitelist')) setImportType('whitelist.txt');
+    else if (lower.includes('packages')) setImportType('packages.json');
+    const reader = new FileReader();
+    reader.onload = () => setImportText(String(reader.result || ''));
+    reader.readAsText(file);
+  };
+
+  const handleImportSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!importText.trim()) return;
+    setImporting(true);
+    try {
+      await apiFetch(`/api/servers/${server.id}/import`, {
+        method: 'POST',
+        body: JSON.stringify({ type: importType, content: importText }),
+      });
+      setShowImport(false);
+      setImportText('');
+      setIsDirty(false);
+      onNotify(`Imported ${importType} successfully.`);
+      onRefresh();
+    } catch (err: any) {
+      onNotify(err.message, 'error');
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const handleDownloadCurrent = () => {
+    if (subTab === 'config') downloadTextFile('config.json', JSON.stringify({ Settings: settings }, null, 2), 'application/json');
+    if (subTab === 'ssc') downloadTextFile('sscconfig.json', JSON.stringify({ Settings: ssc }, null, 2), 'application/json');
+    if (subTab === 'motd') downloadTextFile('motd.txt', motdText);
+    if (subTab === 'rules') downloadTextFile('rules.txt', rulesText);
+  };
+
+  const motdReplacements = {
+    '%map%': server.worldName,
+    '%onlineplayers%': String(server.playerCount),
+    '%serverslots%': String(server.maxPlayers),
+    '%players%': server.players.map((p) => p.name).join(', ') || 'None',
+    '%specifier%': settings.CommandSpecifier || '/',
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 pb-6 border-b border-[#d5cebd] dark:border-[#253344]">
+        <div>
+          <h1 className="font-display text-2xl font-bold tracking-tight text-[#1c241d] dark:text-[#e6edf3]">
+            Configuration &amp; Files
+          </h1>
+          <p className="mt-1 text-sm text-[#586153] dark:text-[#8ea0b5]">
+            Edit or import existing <code className="font-mono">config.json</code>, <code className="font-mono">sscconfig.json</code>, <code className="font-mono">motd.txt</code>, and <code className="font-mono">rules.txt</code>.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 p-1 rounded-lg bg-[#ebe6da] dark:bg-[#0c1218] border border-[#d5cebd] dark:border-[#253344]">
+            {[
+              { id: 'config', label: 'config.json' },
+              { id: 'ssc', label: 'sscconfig.json' },
+              { id: 'motd', label: 'motd.txt' },
+              { id: 'rules', label: 'rules.txt' },
+            ].map((t) => (
+              <button
+                key={t.id}
+                onClick={() => setSubTab(t.id as any)}
+                className={`px-3 py-1.5 text-xs font-mono rounded-md cursor-pointer whitespace-nowrap transition-colors ${
+                  subTab === t.id
+                    ? 'bg-emerald-700 text-white dark:bg-emerald-600'
+                    : 'text-[#586153] dark:text-[#8ea0b5]'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+          <button
+            onClick={() => setShowImport(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-amber-500/40 bg-amber-50 dark:bg-amber-500/10 text-amber-900 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-500/20 cursor-pointer whitespace-nowrap"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            Import File
+          </button>
+          <button
+            onClick={handleDownloadCurrent}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#fffdf8] dark:bg-[#131c26] text-[#1c241d] dark:text-[#e6edf3] hover:bg-[#ebe6da] dark:hover:bg-[#1a2634] cursor-pointer whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Download
+          </button>
+          <button
+            onClick={handleSave}
+            disabled={saving}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-emerald-700 hover:bg-emerald-600 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white terraria-btn-primary cursor-pointer whitespace-nowrap disabled:opacity-50"
+          >
+            <Save className="w-3.5 h-3.5" />
+            {saving ? 'Saving...' : 'Save Changes'}
+          </button>
+        </div>
+      </div>
+
+      {subTab === 'config' && (
+        <div className="space-y-6">
+          {CONFIG_SECTIONS.map((sec) => (
+            <section key={sec.title} className="border border-[#d5cebd] dark:border-[#253344] rounded-xl bg-[#fffdf8] dark:bg-[#131c26] p-5 space-y-4 terraria-panel">
+              <h2 className="text-sm font-semibold text-[#1c241d] dark:text-[#e6edf3]">{sec.title}</h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {sec.fields.map((f) => {
+                  const val = settings[f.key];
+                  if (f.type === 'bool') {
+                    return (
+                      <label key={f.key} className="flex items-center justify-between px-3 py-2.5 rounded-lg border border-[#d5cebd] dark:border-[#253344] cursor-pointer">
+                        <span className="font-mono text-xs text-[#1c241d] dark:text-[#d5e0ec]">{f.label}</span>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(val)}
+                          onChange={(e) => {
+                            setIsDirty(true);
+                            setSettings((prev) => ({ ...prev, [f.key]: e.target.checked }));
+                          }}
+                          className="rounded border-[#d5cebd] text-emerald-600 focus:ring-emerald-500"
+                        />
+                      </label>
+                    );
+                  }
+                  if (f.type === 'select') {
+                    return (
+                      <label key={f.key} className="block">
+                        <span className="font-mono text-xs text-[#586153] dark:text-[#8ea0b5]">{f.label}</span>
+                        <select
+                          value={String(val ?? '')}
+                          onChange={(e) => {
+                            setIsDirty(true);
+                            setSettings((prev) => ({ ...prev, [f.key]: e.target.value }));
+                          }}
+                          className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                        >
+                          {f.options?.map((o) => (
+                            <option key={o} value={o}>{o}</option>
+                          ))}
+                        </select>
+                      </label>
+                    );
+                  }
+                  return (
+                    <label key={f.key} className="block">
+                      <span className="font-mono text-xs text-[#586153] dark:text-[#8ea0b5]">{f.label}</span>
+                      <input
+                        type={f.type === 'number' ? 'number' : 'text'}
+                        value={val ?? ''}
+                        onChange={(e) => {
+                          setIsDirty(true);
+                          setSettings((prev) => ({
+                            ...prev,
+                            [f.key]: f.type === 'number' ? Number(e.target.value) : e.target.value,
+                          }));
+                        }}
+                        className="mt-1 w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                      />
+                    </label>
+                  );
+                })}
+              </div>
+            </section>
+          ))}
+        </div>
+      )}
+
+      {subTab === 'ssc' && (
+        <section className="border border-[#d5cebd] dark:border-[#253344] rounded-xl bg-[#fffdf8] dark:bg-[#131c26] p-5 space-y-4 terraria-panel">
+          <h2 className="text-sm font-semibold text-[#1c241d] dark:text-[#e6edf3]">
+            Server-side characters (sscconfig.json)
+          </h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            <label className="flex items-center justify-between px-3 py-2.5 rounded-lg border border-[#d5cebd] dark:border-[#253344] cursor-pointer">
+              <span className="font-mono text-xs text-[#1c241d] dark:text-[#d5e0ec]">Enabled</span>
+              <input
+                type="checkbox"
+                checked={Boolean(ssc.Enabled)}
+                onChange={(e) => { setIsDirty(true); setSsc((prev) => ({ ...prev, Enabled: e.target.checked })); }}
+                className="rounded text-emerald-600 focus:ring-emerald-500"
+              />
+            </label>
+            <label className="flex items-center justify-between px-3 py-2.5 rounded-lg border border-[#d5cebd] dark:border-[#253344] cursor-pointer">
+              <span className="font-mono text-xs text-[#1c241d] dark:text-[#d5e0ec]">WarnPlayersAboutBypassPermission</span>
+              <input
+                type="checkbox"
+                checked={Boolean(ssc.WarnPlayersAboutBypassPermission)}
+                onChange={(e) => { setIsDirty(true); setSsc((prev) => ({ ...prev, WarnPlayersAboutBypassPermission: e.target.checked })); }}
+                className="rounded text-emerald-600 focus:ring-emerald-500"
+              />
+            </label>
+            <label className="flex items-center justify-between px-3 py-2.5 rounded-lg border border-[#d5cebd] dark:border-[#253344] cursor-pointer">
+              <span className="font-mono text-xs text-[#1c241d] dark:text-[#d5e0ec]">KeepPlayerAppearance</span>
+              <input
+                type="checkbox"
+                checked={Boolean(ssc.KeepPlayerAppearance)}
+                onChange={(e) => { setIsDirty(true); setSsc((prev) => ({ ...prev, KeepPlayerAppearance: e.target.checked })); }}
+                className="rounded text-emerald-600 focus:ring-emerald-500"
+              />
+            </label>
+            <label className="block">
+              <span className="font-mono text-xs text-[#586153] dark:text-[#8ea0b5]">ServerSideCharacterSave (min)</span>
+              <input
+                type="number"
+                value={ssc.ServerSideCharacterSave ?? 5}
+                onChange={(e) => { setIsDirty(true); setSsc((prev) => ({ ...prev, ServerSideCharacterSave: Number(e.target.value) })); }}
+                className="mt-1 w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+              />
+            </label>
+            <label className="block">
+              <span className="font-mono text-xs text-[#586153] dark:text-[#8ea0b5]">LogonDiscardThreshold (ms)</span>
+              <input
+                type="number"
+                value={ssc.LogonDiscardThreshold ?? 250}
+                onChange={(e) => { setIsDirty(true); setSsc((prev) => ({ ...prev, LogonDiscardThreshold: Number(e.target.value) })); }}
+                className="mt-1 w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+              />
+            </label>
+            <label className="block">
+              <span className="font-mono text-xs text-[#586153] dark:text-[#8ea0b5]">StartingHealth</span>
+              <input
+                type="number"
+                value={ssc.StartingHealth ?? 100}
+                onChange={(e) => { setIsDirty(true); setSsc((prev) => ({ ...prev, StartingHealth: Number(e.target.value) })); }}
+                className="mt-1 w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+              />
+            </label>
+            <label className="block">
+              <span className="font-mono text-xs text-[#586153] dark:text-[#8ea0b5]">StartingMana</span>
+              <input
+                type="number"
+                value={ssc.StartingMana ?? 20}
+                onChange={(e) => { setIsDirty(true); setSsc((prev) => ({ ...prev, StartingMana: Number(e.target.value) })); }}
+                className="mt-1 w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+              />
+            </label>
+          </div>
+        </section>
+      )}
+
+      {subTab === 'motd' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <section className="border border-[#d5cebd] dark:border-[#253344] rounded-xl bg-[#fffdf8] dark:bg-[#131c26] p-5 space-y-3 terraria-panel">
+            <h2 className="text-sm font-semibold text-[#1c241d] dark:text-[#e6edf3]">Edit motd.txt</h2>
+            <p className="text-xs text-[#586153] dark:text-[#8ea0b5]">
+              Supports Terraria color tags like <code className="font-mono">[c/7ddff8:text]</code> and variables <code className="font-mono">%map%</code>, <code className="font-mono">%onlineplayers%</code>, <code className="font-mono">%serverslots%</code>, <code className="font-mono">%specifier%</code>.
+            </p>
+            <textarea
+              value={motdText}
+              onChange={(e) => { setIsDirty(true); setMotdText(e.target.value); }}
+              rows={8}
+              className="w-full p-3 text-xs font-mono leading-relaxed rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+            />
+          </section>
+          <section className="border border-[#253344] rounded-xl bg-[#0c1218] p-5 space-y-3">
+            <h2 className="text-sm font-semibold text-emerald-300">In-game chat preview</h2>
+            <div className="space-y-1.5 text-sm leading-relaxed text-slate-100">
+              {motdText.split('\n').map((line, i) => (
+                <div key={i}>
+                  {parseTerrariaColoredLine(line, motdReplacements).map((seg, j) => (
+                    <span key={j} style={seg.color ? { color: seg.color } : undefined}>
+                      {seg.text}
+                    </span>
+                  ))}
+                </div>
+              ))}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {subTab === 'rules' && (
+        <section className="border border-[#d5cebd] dark:border-[#253344] rounded-xl bg-[#fffdf8] dark:bg-[#131c26] p-5 space-y-3 terraria-panel">
+          <h2 className="text-sm font-semibold text-[#1c241d] dark:text-[#e6edf3]">Edit rules.txt</h2>
+          <textarea
+            value={rulesText}
+            onChange={(e) => { setIsDirty(true); setRulesText(e.target.value); }}
+            rows={10}
+            className="w-full p-3 text-sm font-mono leading-relaxed rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+          />
+        </section>
+      )}
+
+      {/* Import Modal */}
+      {showImport && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-xs">
+          <div className="w-full max-w-xl rounded-xl border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#fffdf8] dark:bg-[#131c26] overflow-hidden shadow-2xl">
+            <div className="px-6 py-4 border-b border-[#d5cebd] dark:border-[#253344] flex items-center justify-between">
+              <h2 className="font-display text-lg font-bold text-[#1c241d] dark:text-[#e6edf3]">
+                Import existing TShock file
+              </h2>
+              <button onClick={() => setShowImport(false)} className="text-[#586153] hover:text-[#1c241d] dark:hover:text-[#e6edf3] cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleImportSubmit} className="p-6 space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block">
+                  <span className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">File type</span>
+                  <select
+                    value={importType}
+                    onChange={(e) => setImportType(e.target.value as any)}
+                    className="mt-1 w-full px-3 py-2 text-sm font-mono rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                  >
+                    <option value="config.json">config.json</option>
+                    <option value="sscconfig.json">sscconfig.json</option>
+                    <option value="motd.txt">motd.txt</option>
+                    <option value="rules.txt">rules.txt</option>
+                    <option value="whitelist.txt">whitelist.txt</option>
+                    <option value="packages.json">packages.json</option>
+                  </select>
+                </label>
+                <div className="flex items-end">
+                  <input ref={fileRef} type="file" accept=".json,.txt" onChange={handleFilePick} className="hidden" />
+                  <button
+                    type="button"
+                    onClick={() => fileRef.current?.click()}
+                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] text-[#1c241d] dark:text-[#e6edf3] hover:bg-[#ebe6da] dark:hover:bg-[#1a2634] cursor-pointer"
+                  >
+                    <Upload className="w-4 h-4" />
+                    Choose File from Disk
+                  </button>
+                </div>
+              </div>
+
+              <label className="block">
+                <span className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">Or paste file contents</span>
+                <textarea
+                  value={importText}
+                  onChange={(e) => setImportText(e.target.value)}
+                  rows={10}
+                  placeholder={`Paste contents of ${importType} here...`}
+                  className="mt-1 w-full p-3 text-xs font-mono rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                />
+              </label>
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowImport(false)}
+                  className="px-4 py-2 text-sm font-medium rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] text-[#1c241d] dark:text-[#e6edf3] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={importing || !importText.trim()}
+                  className="px-4 py-2 text-sm font-semibold rounded-lg bg-emerald-700 hover:bg-emerald-600 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white cursor-pointer disabled:opacity-50"
+                >
+                  {importing ? 'Importing...' : `Import ${importType}`}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -71,3 +71,4 @@ packages/*
 scripts/ssh_private_key
 
 .idea/
+data/

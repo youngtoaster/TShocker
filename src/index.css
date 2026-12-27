@@ -1,0 +1,94 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: "Chakra Petch", ui-sans-serif, system-ui, sans-serif;
+    --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+    /* Terraria Forest Day (Light) */
+    --t-bg: #f4f1ea;
+    --t-surface: #fffdf8;
+    --t-surface-alt: #ebe6da;
+    --t-border: #d5cebd;
+    --t-text: #1c241d;
+    --t-muted: #586153;
+    --t-emerald: #15803d;
+    --t-gold: #b45309;
+    --t-mana: #0284c7;
+    --t-crimson: #be123c;
+  }
+
+  .dark {
+    /* Terraria Underground Sanctuary (Dark) */
+    --t-bg: #0c1218;
+    --t-surface: #131c26;
+    --t-surface-alt: #0f1720;
+    --t-border: #253344;
+    --t-text: #e6edf3;
+    --t-muted: #8ea0b5;
+    --t-emerald: #34d399;
+    --t-gold: #fbbf24;
+    --t-mana: #38bdf8;
+    --t-crimson: #fb7185;
+  }
+
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--t-bg);
+    color: var(--t-text);
+  }
+
+  h1,
+  h2,
+  .font-display {
+    font-family: var(--font-display);
+  }
+
+  code,
+  pre,
+  kbd,
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Subtle Terraria forged-frame bevel utility */
+.terraria-panel {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+.dark .terraria-panel {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.terraria-btn-primary {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 1px 2px rgba(0, 0, 0, 0.2);
+}
+
+.terraria-sky-bg {
+  background-image: radial-gradient(circle at 12% 0%, rgba(52, 211, 153, 0.09), transparent 38%),
+    radial-gradient(circle at 88% 0%, rgba(56, 189, 248, 0.08), transparent 34%);
+}
+
+.dark .terraria-sky-bg {
+  background-image: radial-gradient(circle at 12% 0%, rgba(52, 211, 153, 0.12), transparent 40%),
+    radial-gradient(circle at 88% 0%, rgba(56, 189, 248, 0.1), transparent 36%),
+    radial-gradient(circle at 50% 100%, rgba(251, 191, 36, 0.04), transparent 45%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

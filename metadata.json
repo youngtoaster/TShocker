@@ -1,0 +1,5 @@
+{
+  "name": "TShocker — TShock Server Studio",
+  "description": "Web console, installer, and setup studio for TShock Terraria servers with configuration, permissions, world controls, bans, warps, regions, plugins, and REST API tools.",
+  "requestFramePermissions": []
+}
