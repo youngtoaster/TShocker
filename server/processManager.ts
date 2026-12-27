@@ -1,3 +1,4 @@
+import { mapPlayers } from './mapPlayers.ts';
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import net from 'node:net';
 import fs from 'node:fs';
@@ -362,32 +363,15 @@ class ProcessManager extends EventEmitter {
               if (resp.ok) {
                 const json: any = await resp.json();
                 if (Array.isArray(json.players)) {
-                  const mapped = json.players.map((p: any, idx: number) => {
-                    const posParts = typeof p.position === 'string' ? p.position.split(',').map((n: string) => Number(n.trim())) : [];
-                    const tx = Number.isFinite(posParts[0]) ? Math.round(posParts[0]) : 0;
-                    const ty = Number.isFinite(posParts[1]) ? Math.round(posParts[1]) : 0;
-                    return {
-                      id: typeof p.index === 'number' ? p.index : idx,
-                      name: String(p.nickname || p.name || 'Player'),
-                      ip: String(p.ip || ''),
-                      uuid: '',
-                      group: String(p.group || 'default'),
-                      accountName: String(p.username || p.nickname || ''),
-                      active: true,
-                      state: 10,
-                      team: Number(p.team || 0),
-                      mute: Boolean(p.muted),
-                      tileX: tx,
-                      tileY: ty,
-                      registered: new Date().toISOString(),
-                      hasCoords: tx > 0 && ty > 0,
-                      dead: Boolean(p.dead),
-                      hp: typeof p.health === 'number' ? p.health : undefined,
-                      maxHp: typeof p.maxhealth === 'number' ? p.maxhealth : undefined,
-                      mp: typeof p.mana === 'number' ? p.mana : undefined,
-                      maxMp: typeof p.maxmana === 'number' ? p.maxmana : undefined,
-                    };
+                  const deadline = AbortSignal.timeout(1100);
+                  const mapped = await mapPlayers(json.players, async name => {
+                    if (deadline.aborted) return null;
+                    const url = new URL(`http://127.0.0.1:${restPort}/v4/players/read${qs}`);
+                    url.searchParams.set('player', name);
+                    const result = await fetch(url, { signal: deadline });
+                    return result.ok ? result.json() : null;
                   });
+                  if (this.procs.get(server.id) !== proc || proc.status !== 'running') return;
                   server.players = mapped;
                   this.emit('players', { serverId: server.id, players: server.players });
                 }
@@ -456,6 +440,9 @@ class ProcessManager extends EventEmitter {
                 maxMp: typeof p.maxMp === 'number' ? p.maxMp : undefined,
                 dead: Boolean(p.dead),
                 hasCoords: Number(p.x) > 0 && Number(p.y) > 0,
+                facing: p.facing === -1 ? -1 : 1,
+                appearance: Array.isArray(p.colors) && p.colors.length === 4 && p.colors.every((c: unknown) =>
+                  typeof c === 'string' && /^#[0-9A-F]{6}$/i.test(c)) ? p.colors : undefined,
                 heldItem: p.item ? String(p.item) : undefined,
               }));
               this.emit('players', { serverId: server.id, players: server.players });
@@ -746,7 +733,7 @@ class ProcessManager extends EventEmitter {
 
       const guardTmod = path.join(modsDir, 'WorldgenPacketGuard.tmod');
       const guardVerFile = path.join(modsDir, '.worldgen-packet-guard.ver');
-      const GUARD_VERSION = '1.1.0';
+      const GUARD_VERSION = '1.2.0';
       const installedVer = fs.existsSync(guardVerFile) ? fs.readFileSync(guardVerFile, 'utf8').trim() : '';
       if (!fs.existsSync(guardTmod) || installedVer !== GUARD_VERSION) {
         const tmpRoot = path.join(serverDir, '.wpg-build');
@@ -839,6 +826,33 @@ namespace WorldgenPacketGuard
         }
     }
 
+    public class MapTeleport : ModCommand
+    {
+        public override string Command => "tshockermapmove";
+        public override CommandType Type => CommandType.Console;
+        public override bool IsCaseSensitive => true;
+        public override void Action(CommandCaller caller, string input, string[] args)
+        {
+            if (caller.CommandType != CommandType.Console || args.Length != 5 ||
+                !int.TryParse(args[0], out int slot) || !int.TryParse(args[2], out int world) ||
+                !int.TryParse(args[3], out int x) || !int.TryParse(args[4], out int y)) return;
+            Main.QueueMainThreadAction(() => {
+                if (world != Main.worldID || !WorldGen.InWorld(x, y, 10) || slot < 0 || slot >= Main.maxPlayers) return;
+                var p = Main.player[slot];
+                if (p == null || !p.active || p.dead || Convert.ToBase64String(Encoding.UTF8.GetBytes(p.name)) != args[1]) return;
+                var point = new Microsoft.Xna.Framework.Vector2(x * 16 + 8 - p.width / 2, y * 16 + 8 - p.height / 2);
+                if (Collision.SolidCollision(point, p.width, p.height) || Collision.LavaCollision(point, p.width, p.height))
+                {
+                    Console.WriteLine("[Map] Destination blocked or in lava.");
+                    return;
+                }
+                RemoteClient.CheckSection(slot, point);
+                p.Teleport(point, 1);
+                NetMessage.SendData(MessageID.TeleportEntity, -1, -1, null, 0, slot, point.X, point.Y, 1);
+            });
+        }
+    }
+
     public class TShockerLiveTelemetry : ModSystem
     {
         private int _tick = 0;
@@ -851,6 +865,19 @@ namespace WorldgenPacketGuard
         {
             if (string.IsNullOrEmpty(s)) return "";
             return s.Replace("\\\\", "\\\\\\\\").Replace("\\"", "\\\\\\"").Replace("\\r", "").Replace("\\n", "");
+        }
+
+        private static string ColorOf(Player player, string field)
+        {
+            try
+            {
+                var value = typeof(Player).GetField(field)?.GetValue(player);
+                if (value == null) return "";
+                var type = value.GetType();
+                return string.Format("#{0:X2}{1:X2}{2:X2}", type.GetProperty("R").GetValue(value),
+                    type.GetProperty("G").GetValue(value), type.GetProperty("B").GetValue(value));
+            }
+            catch { return ""; }
         }
 
         private static void ReadPlayerTile(Player p, out int tx, out int ty)
@@ -905,6 +932,11 @@ namespace WorldgenPacketGuard
                   .Append(",\\"mp\\":").Append(p.statMana)
                   .Append(",\\"maxMp\\":").Append(p.statManaMax2)
                   .Append(",\\"team\\":").Append(p.team)
+                  .Append(",\\"facing\\":").Append(p.direction)
+                  .Append(",\\"colors\\":[\\"").Append(ColorOf(p, "hairColor"))
+                  .Append("\\",\\"").Append(ColorOf(p, "skinColor"))
+                  .Append("\\",\\"").Append(ColorOf(p, "shirtColor"))
+                  .Append("\\",\\"").Append(ColorOf(p, "pantsColor")).Append("\\"]")
                   .Append(",\\"dead\\":").Append(p.dead ? "true" : "false")
                   .Append(",\\"item\\":\\"").Append(held).Append("\\"}");
             }

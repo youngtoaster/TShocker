@@ -1,3 +1,4 @@
+import { studioStream } from '../lib/studioStream';
 import React, { useEffect, useRef, useState } from 'react';
 import { Send, Trash2, Terminal, Download, Search, Pause, Play, Link2, Loader2 } from 'lucide-react';
 import type { JobState, ServerDetail } from '../types';
@@ -67,7 +68,7 @@ export default function ConsoleView({ server, jobs, onRefresh, onNotify }: Conso
         onRefresh();
       }, 400);
     };
-    const es = new EventSource(`/api/servers/${server.id}/logs/stream`);
+    const es = studioStream(`/api/servers/${server.id}/logs/stream`);
     es.addEventListener('log', scheduleRefresh);
     es.addEventListener('status', scheduleRefresh);
     return () => {

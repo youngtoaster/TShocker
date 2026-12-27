@@ -85,6 +85,7 @@ export interface ParsedWorldMeta {
   bosses: Array<{ name: string; defeated: boolean }>;
   tileCountSampled: number;
   pois?: WorldPoi[];
+  resources?: import('../server/worldParser').WorldResource[];
   biomes?: WorldBiomeStats;
 }
 
@@ -482,6 +483,8 @@ export interface PlayerEntry {
   dead?: boolean;
   hasCoords?: boolean;
   heldItem?: string;
+  appearance?: string[];
+  facing?: number;
 }
 
 export interface LogEntry {

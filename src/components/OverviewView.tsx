@@ -1,3 +1,4 @@
+import { useMapImage } from '../lib/useMapImage';
 import React, { useEffect, useState } from 'react';
 import {
   Play,
@@ -77,15 +78,11 @@ export default function OverviewView({
         .catch(() => setParsedWorld(null));
     };
     fetchWorld();
-    const es = new EventSource(`/api/servers/${server.id}/logs/stream`);
-    es.addEventListener('players', () => onRefresh());
-    es.addEventListener('status', () => onRefresh());
-    es.addEventListener('world-saved', () => {
-      fetchWorld();
-      onRefresh();
-    });
-    return () => es.close();
-  }, [server.id, server.engine, server.world.name]);
+  }, [server.id, server.engine, server.world.name, server.world.lastSavedAt]);
+
+  const preview = useMapImage(parsedWorld
+    ? `/api/servers/${server.id}/world/map-image?w=1400&h=400&v=${parsedWorld.modifiedAt}`
+    : '');
 
   // Live TCP port readiness check (only probes while starting/stopped so live servers aren't spammed with TCP connects)
   useEffect(() => {
@@ -768,9 +765,9 @@ export default function OverviewView({
               </div>
               <div className="bg-[#090d12]">
                 <img
-                  src={`/api/servers/${server.id}/world/map-image?w=1400&h=400&v=${parsedWorld.modifiedAt}`}
+                  src={preview.src || undefined}
                   alt={`Preview of ${parsedWorld.name}`}
-                  className="w-full h-44 object-cover block"
+                  className="w-full h-44 object-contain block"
                 />
               </div>
             </button>

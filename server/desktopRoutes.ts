@@ -6,7 +6,7 @@ import { appStore, APP_VERSION } from './store.ts';
 import { jobManager } from './jobs.ts';
 import { processManager, checkTcpPortOpen, type ServerEngine } from './processManager.ts';
 import { getDataRoot, getDotnetDir, getEngineDir, getServerDir, getSteamCmdDir } from './paths.ts';
-import { getTileInfoAt, parseTerrariaWorld, renderWorldRegionPng } from './worldParser.ts';
+import { getSceneTiles, getTileInfoAt, parseTerrariaWorld, renderWorldRegionPng } from './worldParser.ts';
 import { getLanNetworkInfo, readDesktopConfig, writeDesktopConfig } from './network.ts';
 import { getPresetById } from './presets.ts';
 import {
@@ -559,7 +559,11 @@ export function createDesktopRoutes() {
     if (files.length === 0) return null;
     if (preferredName) {
       const exact = files.find((f) => f.fileName.toLowerCase() === preferredName.toLowerCase());
-      if (exact) return exact.filePath;
+      return exact?.filePath ?? null;
+    }
+    if (server?.install.worldFile) {
+      const active = files.find(f => f.filePath.toLowerCase() === server.install.worldFile.toLowerCase());
+      if (active) return active.filePath;
     }
     if (server?.world?.name) {
       const safeTarget = `${server.world.name.replace(/[^a-zA-Z0-9_-]/g, '_')}.wld`.toLowerCase();
@@ -575,6 +579,7 @@ export function createDesktopRoutes() {
     res.json({
       worldsDir: path.join(getServerDir(server.id), 'worlds'),
       files: listWorldFiles(server.id),
+      activeFile: path.basename(resolveActiveWld(server.id) || ''),
     });
   });
 
@@ -594,10 +599,12 @@ export function createDesktopRoutes() {
       server.world.maxTilesY = meta.maxTilesY;
       server.world.hardmode = meta.hardmode;
       server.world.difficulty = meta.gameMode;
-      server.world.time = Math.round(meta.time);
-      server.world.dayTime = meta.dayTime;
-      server.world.bloodMoon = meta.bloodMoon;
-      server.world.eclipse = meta.eclipse;
+      if (!processManager.isRunning(server.id)) {
+        server.world.time = Math.round(meta.time);
+        server.world.dayTime = meta.dayTime;
+        server.world.bloodMoon = meta.bloodMoon;
+        server.world.eclipse = meta.eclipse;
+      }
       return res.json({ available: true, meta });
     } catch (err: any) {
       return res.status(422).json({ available: false, error: err.message });
@@ -646,6 +653,19 @@ export function createDesktopRoutes() {
       return res.send(png);
     } catch (err: any) {
       return res.status(422).json({ error: err.message });
+    }
+  });
+
+  router.get('/servers/:id/world/scene', (req, res) => {
+    const server = appStore.servers.get(String(req.params.id));
+    if (!server) return res.status(404).json({ error: 'Server not found.' });
+    const file = resolveActiveWld(server.id, path.basename(String(req.query.file || '')));
+    if (!file) return res.status(404).json({ error: 'World file unavailable.' });
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(getSceneTiles(file, Number(req.query.x), Number(req.query.y)));
+    } catch (error: any) {
+      res.status(422).json({ error: error.message });
     }
   });
 
@@ -793,13 +813,67 @@ export function createDesktopRoutes() {
     });
   });
 
+  router.post('/servers/:id/world/teleport', (req, res) => {
+    const server = appStore.servers.get(String(req.params.id));
+    if (!server) return res.status(404).json({ error: 'Server not found.' });
+    const runtime = processManager.getStatus(server.id);
+    if (server.mode === 'remote' || runtime.runtimeStatus !== 'running' || runtime.engine !== server.engine) {
+      return res.status(409).json({ error: 'A running local server is required.' });
+    }
+    const { name, id, target, x, y, worldId, confirmed } = req.body || {};
+    const player = server.players.find(p => p.active && !p.dead && p.id === id && p.name === name);
+    if (!player || confirmed !== true) return res.status(409).json({ error: 'Confirm an active player first.' });
+    let command: string;
+    if (server.engine === 'tmodloader') {
+      const file = resolveActiveWld(server.id);
+      if (!file) return res.status(409).json({ error: 'No active world.' });
+      const { meta } = parseTerrariaWorld(file);
+      if (meta.worldId !== worldId || !Number.isInteger(x) || !Number.isInteger(y) ||
+          x < 10 || y < 10 || x >= meta.maxTilesX - 10 || y >= meta.maxTilesY - 10) {
+        return res.status(400).json({ error: 'Choose a point inside the active world, away from its edges.' });
+      }
+      command = `tshockermapmove ${player.id} ${Buffer.from(player.name).toString('base64')} ${meta.worldId} ${x} ${y}`;
+    } else if (server.engine === 'tshock') {
+      const destination = server.players.find(p => p.active && !p.dead && p.name === target && p !== player);
+      const valid = (v: string) => /^[\p{L}\p{N} _.-]{1,24}$/u.test(v) && !/^\d+$/.test(v);
+      if (!destination || !valid(player.name) || !valid(destination.name)) {
+        return res.status(400).json({ error: 'Choose two distinct active players with unambiguous names.' });
+      }
+      command = `tp "${player.name}" "${destination.name}"`;
+    } else {
+      return res.status(409).json({ error: 'This server does not support map teleport.' });
+    }
+    if (!processManager.sendCommand(server, command)) return res.status(409).json({ error: 'Console unavailable.' });
+    res.status(202).json({ sent: true });
+  });
+
   // --- Save world & trigger live .wld map refresh ---
   router.post('/servers/:id/world/save-and-refresh', async (req, res) => {
     const server = appStore.servers.get(String(req.params.id));
     if (!server) return res.status(404).json({ error: 'Server not found.' });
     if (processManager.isRunning(server.id)) {
-      processManager.sendCommand(server, 'save');
-      await new Promise((r) => setTimeout(r, 1800));
+      const before = resolveActiveWld(server.id);
+      const previous = before && fs.statSync(before).mtimeMs;
+      if (!processManager.sendCommand(server, 'save')) {
+        return res.status(409).json({ error: 'Server cannot accept a save command right now.' });
+      }
+      // Wait for a changed file that has settled, even on large modded worlds.
+      let last = '';
+      let stable = 0;
+      for (let attempt = 0; attempt < 60; attempt++) {
+        await new Promise(r => setTimeout(r, 250));
+        try {
+          const file = resolveActiveWld(server.id);
+          if (!file) continue;
+          const stat = fs.statSync(file);
+          if (!stat.size || stat.mtimeMs === previous) continue;
+          const key = stat.mtimeMs + '/' + stat.size;
+          stable = key === last ? stable + 1 : 0;
+          last = key;
+          if (stable >= 2) return res.json({ ok: true, savedAt: stat.mtime.toISOString() });
+        } catch { /* Save may be swapping files. */ }
+      }
+      return res.status(504).json({ error: 'Save requested, but no updated world file was confirmed within 15 seconds.' });
     }
     res.json({ ok: true, savedAt: new Date().toISOString() });
   });

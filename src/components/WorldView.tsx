@@ -28,7 +28,7 @@ interface WorldViewProps {
 
 export default function WorldView({ server, onRefresh, onNotify }: WorldViewProps) {
   const [subTab, setSubTab] = useState<'controls' | 'bosses' | 'warps' | 'regions' | 'backups'>('controls');
-  const [mapMode, setMapMode] = useState<'inspect' | 'draw-region' | 'place-warp'>('inspect');
+  const [mapMode, setMapMode] = useState<'inspect' | 'draw-region' | 'place-warp' | 'pin' | 'probe'>('inspect');
   const [worldNameInput, setWorldNameInput] = useState(server.world.name);
 
   // Real .wld state
@@ -55,41 +55,48 @@ export default function WorldView({ server, onRefresh, onNotify }: WorldViewProp
   const [regGroups, setRegGroups] = useState('admin,owner');
   const [regDisableBuild, setRegDisableBuild] = useState(true);
 
-  const loadWorldData = useCallback(
-    async (fileOverride?: string) => {
-      try {
-        const filesRes = await apiFetch<{ worldsDir: string; files: WorldFileEntry[] }>(
-          `/api/servers/${server.id}/world/files`
-        );
-        setWorldsDir(filesRes.worldsDir);
-        setWorldFiles(filesRes.files);
-        const targetFile = fileOverride || selectedFile || filesRes.files[0]?.fileName || '';
-        if (targetFile !== selectedFile) setSelectedFile(targetFile);
+  const [mapError, setMapError] = useState('');
+  const [reading, setReading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const mapRequest = useRef(0);
+  const forms = useRef<HTMLDivElement>(null);
+  const showForm = (tab: 'warps' | 'regions') => {
+    setSubTab(tab);
+    setMapMode('inspect');
+    requestAnimationFrame(() => forms.current?.scrollIntoView({ block: 'start', behavior: 'smooth' }));
+  };
 
-        const parsedRes = await apiFetch<{ available: boolean; meta: ParsedWorldMeta | null }>(
-          `/api/servers/${server.id}/world/parsed${targetFile ? `?file=${encodeURIComponent(targetFile)}` : ''}`
-        );
-        setParsedMeta(parsedRes.available ? parsedRes.meta : null);
-      } catch {
-        setParsedMeta(null);
-      }
-    },
-    [server.id, selectedFile]
-  );
-
-  useEffect(() => {
-    setWorldNameInput(server.world.name);
-    loadWorldData();
-    // Auto-refresh live .wld map whenever server saves the world or players join/leave
-    const es = new EventSource(`/api/servers/${server.id}/logs/stream`);
-    es.addEventListener('world-saved', () => {
-      loadWorldData();
-      setMapNonce((n) => n + 1);
-    });
-    es.addEventListener('players', () => onRefresh());
-    es.addEventListener('world-live', () => onRefresh());
-    return () => es.close();
+  const loadWorldData = useCallback(async (fileOverride?: string) => {
+    const id = ++mapRequest.current;
+    setReading(true);
+    try {
+      const root = `/api/servers/${server.id}/world`;
+      const files = await apiFetch<{ worldsDir: string; files: WorldFileEntry[]; activeFile?: string }>(root + '/files');
+      if (id !== mapRequest.current) return;
+      setWorldsDir(files.worldsDir);
+      setWorldFiles(files.files);
+      const file = fileOverride || files.activeFile || files.files[0]?.fileName || '';
+      setSelectedFile(file);
+      setParsedMeta(old => old?.fileName === file ? old : null);
+      const data = file ? await apiFetch<{ meta: ParsedWorldMeta | null }>(root + '/parsed?file=' + encodeURIComponent(file)) : null;
+      if (id !== mapRequest.current) return;
+      setParsedMeta(data?.meta ?? null);
+      setMapError('');
+      return !!data?.meta;
+    } catch (error: any) {
+      if (id === mapRequest.current) setMapError(error.message);
+    } finally {
+      if (id === mapRequest.current) setReading(false);
+    }
   }, [server.id]);
+
+  // App already subscribes to players, world time and save events.
+  useEffect(() => {
+    void loadWorldData();
+    return () => { mapRequest.current++; };
+  }, [loadWorldData, server.world.lastSavedAt, server.status, server.install.worldFile]);
+
+  useEffect(() => { setWorldNameInput(server.world.name); }, [server.world.name]);
 
   const act = async (action: string, value?: unknown, msg?: string) => {
     try {
@@ -264,7 +271,7 @@ export default function WorldView({ server, onRefresh, onNotify }: WorldViewProp
           <p className="mt-1 text-sm text-[#586058] dark:text-[#8b98a9] tabular-nums">
             {parsedMeta ? parsedMeta.name : server.world.name} ·{' '}
             {parsedMeta ? `${parsedMeta.maxTilesX}×${parsedMeta.maxTilesY}` : `${server.world.maxTilesX}×${server.world.maxTilesY}`} ·{' '}
-            {formatWorldTime(parsedMeta?.time ?? server.world.time, parsedMeta?.dayTime ?? server.world.dayTime)}
+            {formatWorldTime(server.status === 'running' ? server.world.time : parsedMeta?.time ?? server.world.time, server.status === 'running' ? server.world.dayTime : parsedMeta?.dayTime ?? server.world.dayTime)}
             {parsedMeta && ` · ${parsedMeta.crimson ? 'Crimson' : 'Corruption'} · ${parsedMeta.hardmode ? 'Hardmode' : 'Pre-Hardmode'}`}
           </p>
         </div>
@@ -302,6 +309,56 @@ export default function WorldView({ server, onRefresh, onNotify }: WorldViewProp
           )}
         </div>
       </div>
+
+      {/* Real Binary World Map Canvas */}
+      <WorldMapCanvas
+        key={JSON.stringify([server.id, selectedFile, parsedMeta?.worldId])}
+        loading={reading}
+        saving={saving}
+        error={mapError}
+        serverId={server.id}
+        engine={server.engine}
+        managed={server.mode !== "remote"}
+        serverStatus={server.status}
+        world={server.world}
+        parsedMeta={parsedMeta}
+        selectedFileName={selectedFile}
+        regions={server.regions}
+        warps={server.warps}
+        players={server.players}
+        mode={mapMode}
+        onModeChange={setMapMode}
+        onImportWorld={handleImportWorld}
+        mapRefreshNonce={mapNonce}
+        onForceRefreshMap={async () => {
+          setSaving(true);
+          try {
+            await apiFetch(`/api/servers/${server.id}/world/save-and-refresh`, { method: 'POST' });
+            if (await loadWorldData()) {
+              setMapNonce(n => n + 1);
+              onNotify('Updated map from the saved world.');
+            }
+          } catch (error: any) {
+            onNotify(error.message, 'error');
+          } finally {
+            setSaving(false);
+          }
+        }}
+        onSelectRegionBounds={({ x1, y1, x2, y2 }) => {
+          setRegX1(String(x1));
+          setRegY1(String(y1));
+          setRegX2(String(x2));
+          setRegY2(String(y2));
+          showForm('regions');
+          onNotify(`Captured region bounds [${x1}, ${y1} → ${x2}, ${y2}].`);
+        }}
+        onSelectWarpPoint={({ x, y }) => {
+          setWarpX(String(x));
+          setWarpY(String(y));
+          showForm('warps');
+          onNotify(`Selected warp point (${x}, ${y}).`);
+        }}
+      />
 
       {/* Real parsed world summary strip */}
       {parsedMeta && (
@@ -348,46 +405,7 @@ export default function WorldView({ server, onRefresh, onNotify }: WorldViewProp
         </div>
       )}
 
-      {/* Real Binary World Map Canvas */}
-      <WorldMapCanvas
-        serverId={server.id}
-        engine={server.engine}
-        serverStatus={server.status}
-        world={server.world}
-        parsedMeta={parsedMeta}
-        selectedFileName={selectedFile}
-        regions={server.regions}
-        warps={server.warps}
-        players={server.players}
-        mode={mapMode}
-        onModeChange={setMapMode}
-        onImportWorld={handleImportWorld}
-        mapRefreshNonce={mapNonce}
-        onForceRefreshMap={async () => {
-          try {
-            await apiFetch(`/api/servers/${server.id}/world/save-and-refresh`, { method: 'POST' });
-          } catch {}
-          await loadWorldData();
-          setMapNonce((n) => n + 1);
-          onNotify('Refreshed live map from .wld on disk.');
-        }}
-        onSelectRegionBounds={({ x1, y1, x2, y2 }) => {
-          setRegX1(String(x1));
-          setRegY1(String(y1));
-          setRegX2(String(x2));
-          setRegY2(String(y2));
-          setSubTab('regions');
-          onNotify(`Captured region bounds [${x1}, ${y1} → ${x2}, ${y2}].`);
-        }}
-        onSelectWarpPoint={({ x, y }) => {
-          setWarpX(String(x));
-          setWarpY(String(y));
-          setSubTab('warps');
-          onNotify(`Selected warp point (${x}, ${y}).`);
-        }}
-      />
-
-      {/* Sub-navigation */}
+      <div ref={forms} className="scroll-mt-20" />
       <div className="flex items-center gap-1 p-1 rounded-lg bg-[#eae6dd] dark:bg-[#131922] border border-[#d6d0c4] dark:border-white/10 w-fit overflow-x-auto max-w-full">
         {[
           { id: 'controls', label: 'Controls' },
@@ -400,8 +418,7 @@ export default function WorldView({ server, onRefresh, onNotify }: WorldViewProp
             key={t.id}
             onClick={() => {
               setSubTab(t.id as any);
-              if (t.id === 'warps') setMapMode('place-warp');
-              if (t.id === 'regions') setMapMode('draw-region');
+              setMapMode(t.id === 'warps' ? 'place-warp' : t.id === 'regions' ? 'draw-region' : 'inspect');
             }}
             className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer whitespace-nowrap transition-colors ${
               subTab === t.id

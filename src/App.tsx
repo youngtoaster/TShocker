@@ -1,3 +1,4 @@
+import { studioStream } from './lib/studioStream';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   LayoutDashboard,
@@ -201,7 +202,7 @@ export default function App() {
     refreshUpdates(false);
 
     // Subscribe to live background jobs SSE stream
-    const es = new EventSource('/api/jobs/stream');
+    const es = studioStream('/api/jobs/stream');
     es.onmessage = (evt) => {
       try {
         const data = JSON.parse(evt.data);
@@ -258,7 +259,7 @@ export default function App() {
       }, delayMs);
     };
 
-    const es = new EventSource(`/api/servers/${selectedId}/logs/stream`);
+    const es = studioStream(`/api/servers/${selectedId}/logs/stream`);
     es.onopen = () => setLiveConnected(true);
     es.onerror = () => setLiveConnected(false);
 
@@ -486,7 +487,7 @@ export default function App() {
               TShocker
             </span>
             <span className="font-mono text-[10px] text-[#586058] dark:text-[#6f7e91]">
-              v{meta?.appVersion || '7.7.0'}
+              v{meta?.appVersion || '7.8.0'}
             </span>
           </div>
         </div>
@@ -783,7 +784,7 @@ export default function App() {
                 />
               )}
               {activeTab === 'world' && (
-                <WorldView server={activeServer} onRefresh={() => refreshAll()} onNotify={notify} />
+                <WorldView key={activeServer.id} server={activeServer} onRefresh={() => refreshAll()} onNotify={notify} />
               )}
               {activeTab === 'config' && (
                 <ConfigView server={activeServer} onRefresh={() => refreshAll()} onNotify={notify} />

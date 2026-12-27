@@ -4,6 +4,8 @@ on:
   push:
     tags:
       - 'v*'
+    branches: [general-devel]
+    paths: ['release-notes/v*.md']
   workflow_dispatch:
 
 permissions:
@@ -11,6 +13,7 @@ permissions:
 
 jobs:
   windows-release:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') || startsWith(github.event.head_commit.message, 'release: v')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,16 +24,35 @@ jobs:
           cache: npm
 
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
+
+      - name: Verify map and types
+        run: |
+          npm run lint
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run test:map
 
       - name: Generate icon & build Windows EXE installer
         run: npm run build:win
 
       - name: Upload installer to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
+        if: github.event_name == 'push' || startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
-          $tag = "${{ github.ref_name }}"
-          $exe = Get-ChildItem "release\TShocker-Setup-*.exe" | Select-Object -First 1
-          gh release create $tag $exe.FullName --title "TShocker $tag" --generate-notes
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $tag = "v$version"
+          $exe = "release/TShocker-Setup-$version.exe"
+          $notes = "release-notes/$tag.md"
+          if (!(Test-Path $exe)) { throw "Installer missing" }
+          if ($env:GITHUB_REF_TYPE -eq 'branch') {
+            if ($env:COMMIT_MESSAGE.Split("`n")[0].Trim() -ne "release: $tag" -or !(Test-Path $notes)) {
+              throw "Release commit must match the package version and notes"
+            }
+          } elseif ($env:GITHUB_REF_NAME -ne $tag) { throw "Tag and package version differ" }
+          if (Test-Path $notes) {
+            gh release create $tag $exe --target $env:GITHUB_SHA --title "TShocker $tag" --notes-file $notes
+          } else {
+            gh release create $tag $exe --target $env:GITHUB_SHA --title "TShocker $tag" --generate-notes
+          }

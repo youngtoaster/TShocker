@@ -126,6 +126,7 @@ export interface ParsedWorldMeta {
   bosses: Array<{ name: string; defeated: boolean }>;
   tileCountSampled: number;
   pois: WorldPoi[];
+  resources: WorldResource[];
   biomes: WorldBiomeStats;
 }
 
@@ -440,6 +441,45 @@ const WALL_NAMES: Record<number, string> = {
 
 const AIR_TILE = 65535;
 
+export interface WorldResource {
+  name: string;
+  color: string;
+  category: 'Ore' | 'Gem' | 'Object';
+  sites: [number, number][];
+  truncated: boolean;
+}
+
+// Store actual tile coordinates, one per 32×32 cell per mineral. Keep
+// multi-tile objects separate and indexed by their top-left frame.
+const minerals = new Set([6,7,8,9,22,37,58,63,64,65,66,67,68,107,108,111,166,167,168,169,204,211,221,222,223]);
+const objects = new Map([[12,2],[21,2],[26,3],[31,2],[231,3],[236,2],[237,3],[238,2],[467,2],[597,3]]);
+function resourceIndex() {
+  const groups = new Map<string, WorldResource>();
+  const occupied = new Set<number>();
+  function add(type: number, x: number, y: number, frameX: number, frameY: number) {
+    const width = objects.get(type);
+    if (width) {
+      if (frameX % (width * 18) || frameY !== 0) return;
+    } else if (!minerals.has(type)) return;
+    const name = getTileName(type);
+    let group = groups.get(name);
+    if (!group) {
+      group = { name, color: 'rgb(' + getTileColor(type).join(',') + ')',
+        category: width ? 'Object' : type >= 63 && type <= 68 ? 'Gem' : 'Ore',
+        sites: [], truncated: false };
+      groups.set(name, group);
+    }
+    if (group.sites.length >= 4096) { group.truncated = true; return; }
+    if (!width) {
+      const cell = type * 1000000 + Math.floor(x / 32) * 1000 + Math.floor(y / 32);
+      if (occupied.has(cell)) return;
+      occupied.add(cell);
+    }
+    group.sites.push([x, y]);
+  }
+  return { add, groups };
+}
+
 function getTileColor(type: number): [number, number, number] {
   const c = TILE_COLORS[type];
   if (c) return c;
@@ -517,7 +557,7 @@ function parseHeaderAndFrameBits(r: BinaryReader) {
 
 function parseWorldHeader(r: BinaryReader, version: number) {
   const name = r.str();
-  const seed = version >= 179 ? r.str() : '';
+  const seed = version === 179 ? String(r.i32()) : version > 179 ? r.str() : '';
   if (version >= 179) r.skip(8);
   if (version >= 181) r.skip(16);
   const worldId = r.i32();
@@ -538,8 +578,10 @@ function parseWorldHeader(r: BinaryReader, version: number) {
   if (version >= 249 && r.bool()) specialSeeds.push('Remix');
   if (version >= 266 && r.bool()) specialSeeds.push('No Traps');
   if (version >= 267 && r.bool()) specialSeeds.push('Zenith (Getfixedboi)');
+  if (version >= 302 && r.bool()) specialSeeds.push('Skyblock');
   const savedAfterZenith = r.offset;
   if (version >= 141) r.skip(8);
+  if (version >= 284) r.skip(8);
   r.skip(1);
   r.skip(12);
   r.skip(16);
@@ -717,7 +759,7 @@ function pngChunk(type: string, data: Buffer): Buffer {
   return Buffer.concat([len, t, data, crc]);
 }
 
-function encodeRgbPng(width: number, height: number, rgb: Uint8Array): Buffer {
+function encodeRgbPng(width: number, height: number, rgb: Uint8Array | Uint8ClampedArray): Buffer {
   const raw = Buffer.alloc((width * 3 + 1) * height);
   for (let y = 0; y < height; y++) {
     const dst = y * (width * 3 + 1);
@@ -763,6 +805,8 @@ interface DecodedWorldCache {
   meta: ParsedWorldMeta;
   tiles: Uint16Array; // column-major [x * maxY + y]; AIR_TILE = empty
   walls: Uint16Array; // column-major [x * maxY + y]
+  shapes: Uint8Array;
+  amounts: Uint8Array;
   liquids: Uint8Array; // 0=none, 1=water, 2=lava, 3=honey, 4=shimmer
 }
 
@@ -786,14 +830,23 @@ function decodeWorldFull(filePath: string): DecodedWorldCache {
       ? h.name
       : filePath.split(/[\\/]/).pop()?.replace(/\.wld$/i, '') || 'World';
   const safeSeed = h.seed && h.seed.length <= 64 && /^[\x20-\x7e]+$/.test(h.seed) ? h.seed : '';
-  const maxX = h.maxTilesX >= 100 && h.maxTilesX <= 20000 ? h.maxTilesX : 8400;
-  const maxY = h.maxTilesY >= 100 && h.maxTilesY <= 10000 ? h.maxTilesY : 2400;
+  const { maxTilesX: maxX, maxTilesY: maxY } = h;
+  if (maxX < 100 || maxY < 100 || maxX > 20000 || maxY > 10000 || maxX * maxY > 60000000) {
+    throw new Error('Invalid or unsupported world dimensions.');
+  }
+  const tileEnd = pointers[2];
+  if (!(pointers[1] > pointers[0] && tileEnd > pointers[1] && tileEnd <= buf.length)) {
+    throw new Error('Incomplete world file. Try refreshing after the server finishes saving.');
+  }
+  const resources = resourceIndex();
 
   const total = maxX * maxY;
   const tiles = new Uint16Array(total);
   tiles.fill(AIR_TILE);
   const walls = new Uint16Array(total);
   const liquids = new Uint8Array(total);
+  const shapes = new Uint8Array(total);
+  const amounts = new Uint8Array(total);
 
   let sampled = 0;
   let totalSolid = 0;
@@ -818,7 +871,8 @@ function decodeWorldFull(filePath: string): DecodedWorldCache {
     for (let x = 0; x < maxX; x++) {
       const colBase = x * maxY;
       let y = 0;
-      while (y < maxY && r.offset < buf.length) {
+      while (y < maxY) {
+        if (r.offset >= tileEnd) throw new Error('World tile data ended early.');
         const b1 = r.u8();
         let b2 = 0;
         let b3 = 0;
@@ -835,7 +889,12 @@ function decodeWorldFull(filePath: string): DecodedWorldCache {
         if ((b1 & 0x02) !== 0) {
           hasTile = true;
           tileType = (b1 & 0x20) !== 0 ? r.u16() : r.u8();
-          if (tileType < frameImportant.length && frameImportant[tileType] === 1) r.skip(4);
+          let frameX = 0, frameY = 0;
+          if (tileType >= frameImportant.length || frameImportant[tileType]) {
+            frameX = r.i16();
+            frameY = r.i16();
+          }
+          resources.add(tileType, x, y, frameX, frameY);
           if ((b3 & 0x08) !== 0) r.u8();
         }
 
@@ -847,8 +906,9 @@ function decodeWorldFull(filePath: string): DecodedWorldCache {
 
         const liquidBits = (b1 & 0x18) >> 3;
         let liqCode = 0;
+        let amount = 0;
         if (liquidBits > 0) {
-          r.u8();
+          amount = r.u8();
           liqCode = (b3 & 0x80) !== 0 ? 4 : liquidBits;
         }
 
@@ -859,12 +919,17 @@ function decodeWorldFull(filePath: string): DecodedWorldCache {
         const k = (b1 & 0xc0) >> 6;
         let rle = 0;
         if (k === 1) rle = r.u8();
-        else if (k === 2) rle = r.i16();
+        else if (k >= 2) rle = r.i16();
+        if (rle < 0 || y + rle >= maxY || r.offset > tileEnd) {
+          throw new Error('Invalid tile run. Check the world version or wait for the save to finish.');
+        }
 
         const runEnd = Math.min(maxY - 1, y + rle);
         const len = runEnd - y + 1;
 
         if (hasTile) {
+          const shape = (b2 >> 4) & 7;
+          if (shape) shapes.fill(shape, colBase + y, colBase + runEnd + 1);
           tiles.fill(tileType, colBase + y, colBase + runEnd + 1);
           sampled++;
           totalSolid += len;
@@ -891,6 +956,7 @@ function decodeWorldFull(filePath: string): DecodedWorldCache {
           walls.fill(wallType, colBase + y, colBase + runEnd + 1);
         }
         if (liqCode > 0) {
+          amounts.fill(amount, colBase + y, colBase + runEnd + 1);
           liquids.fill(liqCode, colBase + y, colBase + runEnd + 1);
           if (liqCode === 4) {
             shimmerSumX += x * len;
@@ -956,6 +1022,7 @@ function decodeWorldFull(filePath: string): DecodedWorldCache {
     maxTilesY: maxY,
     tileCountSampled: sampled,
     pois,
+    resources: Array.from(resources.groups.values()).sort((a,b) => a.name.localeCompare(b.name)),
     biomes: {
       totalSolidTiles: totalSolid,
       corruptPct: pct(corruptCount),
@@ -966,7 +1033,7 @@ function decodeWorldFull(filePath: string): DecodedWorldCache {
     },
   };
 
-  decodedWorldCache = { filePath, mtimeMs: stat.mtimeMs, meta, tiles, walls, liquids };
+  decodedWorldCache = { filePath, mtimeMs: stat.mtimeMs, meta, tiles, walls, liquids, amounts, shapes };
   return decodedWorldCache;
 }
 
@@ -982,7 +1049,14 @@ function sampleTileRgb(
   const idx = tx * maxTilesY + ty;
   const t = cache.tiles[idx];
   if (t !== AIR_TILE) {
-    return getTileColor(t);
+    const color = getTileColor(t);
+    // Edge lighting and fine grain preserve material colors across overview
+    // and detail chunks. Use world coordinates so panning never changes them.
+    const edge = ty > 0 && cache.tiles[idx - 1] === AIR_TILE;
+    const shade = ty + 1 < maxTilesY && cache.tiles[idx + 1] === AIR_TILE;
+    const grain = ((tx * 37 ^ ty * 17 ^ tx * ty) & 15) - 7;
+    const delta = grain + (edge ? 22 : shade ? -25 : 0);
+    return [color[0] + delta, color[1] + delta, color[2] + delta];
   }
   const liq = cache.liquids[idx];
   if (liq > 0) {
@@ -1017,7 +1091,7 @@ export function parseTerrariaWorld(
 
   const outW = Math.min(maxW, meta.maxTilesX);
   const outH = Math.min(maxH, meta.maxTilesY);
-  const rgb = new Uint8Array(outW * outH * 3);
+  const rgb = new Uint8ClampedArray(outW * outH * 3);
   const surfFrac = Math.max(0.08, Math.min(0.6, meta.worldSurface / meta.maxTilesY));
   const rockFrac = Math.max(surfFrac + 0.05, Math.min(0.85, meta.rockLayer / meta.maxTilesY));
 
@@ -1054,12 +1128,12 @@ export function renderWorldRegionPng(
   const { maxTilesX, maxTilesY, worldSurface, rockLayer } = decoded.meta;
   const rx = Math.max(0, Math.min(maxTilesX - 1, Math.floor(region.x)));
   const ry = Math.max(0, Math.min(maxTilesY - 1, Math.floor(region.y)));
-  const rw = Math.max(16, Math.min(maxTilesX - rx, Math.ceil(region.w)));
-  const rh = Math.max(16, Math.min(maxTilesY - ry, Math.ceil(region.h)));
+  const rw = Math.max(1, Math.min(maxTilesX - rx, Math.ceil(region.w)));
+  const rh = Math.max(1, Math.min(maxTilesY - ry, Math.ceil(region.h)));
 
-  const outW = Math.min(1800, Math.max(64, Math.round(region.outW || Math.min(rw, 1280))));
-  const outH = Math.min(1200, Math.max(64, Math.round(region.outH || Math.min(rh, 720))));
-  const rgb = new Uint8Array(outW * outH * 3);
+  const outW = Math.min(1800, Math.max(1, Math.round(region.outW || Math.min(rw, 1280))));
+  const outH = Math.min(1200, Math.max(1, Math.round(region.outH || Math.min(rh, 720))));
+  const rgb = new Uint8ClampedArray(outW * outH * 3);
   const surfFrac = Math.max(0.08, Math.min(0.6, worldSurface / maxTilesY));
   const rockFrac = Math.max(surfFrac + 0.05, Math.min(0.85, rockLayer / maxTilesY));
 
@@ -1098,4 +1172,38 @@ export function getTileInfoAt(filePath: string, x: number, y: number) {
     wallName: getWallName(wallId),
     liquid: liquidName,
   };
+}
+
+// Bounded scene chunks include a six-tile apron so crowns, light and edges
+// connect across chunks. Pack tile, wall, liquid type, fill and shape per cell.
+export function getSceneTiles(filePath: string, x: number, y: number) {
+  const { tiles, walls, liquids, amounts, shapes, meta } = decodeWorldFull(filePath);
+  const { maxTilesX: cols, maxTilesY: rows } = meta;
+  if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= cols || y >= rows) {
+    throw new Error('Scene origin is outside the world.');
+  }
+  const side = 96, pad = 6, stride = side + pad * 2;
+  const data = Buffer.alloc(stride * stride * 7);
+  const colors: Record<number, string> = {};
+  const backgrounds: Record<number, string> = {};
+  for (let j = 0; j < stride; j++) {
+    for (let i = 0; i < stride; i++) {
+      const tx = x + i - pad, ty = y + j - pad;
+      const off = (j * stride + i) * 7;
+      if (tx < 0 || tx >= cols || ty < 0 || ty >= rows) {
+        data.writeUInt16LE(AIR_TILE, off);
+        continue;
+      }
+      const index = tx * rows + ty;
+      const t = tiles[index], w = walls[index];
+      data.writeUInt16LE(t, off);
+      data.writeUInt16LE(w, off + 2);
+      data[off + 4] = liquids[index];
+      data[off + 5] = amounts[index];
+      data[off + 6] = shapes[index];
+      if (t !== AIR_TILE && !colors[t]) colors[t] = 'rgb(' + getTileColor(t).join(',') + ')';
+      if (w && !backgrounds[w]) backgrounds[w] = 'rgb(' + getWallColor(w).join(',') + ')';
+    }
+  }
+  return { side, pad, colors, backgrounds, data: data.toString('base64') };
 }

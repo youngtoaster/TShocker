@@ -1,3 +1,4 @@
+import { mapPlayers } from './mapPlayers.ts';
 import net from 'node:net';
 import type { ServerInstance } from './store.ts';
 
@@ -142,23 +143,13 @@ export async function syncRemoteServerState(server: ServerInstance): Promise<{
   ]);
 
   if (playersRes.ok && Array.isArray(playersRes.data?.players)) {
-    server.players = playersRes.data.players.map((p: any, idx: number) => ({
-      id: typeof p.index === 'number' ? p.index : idx,
-      name: String(p.nickname || p.name || `Player ${idx}`),
-      ip: String(p.ip || ''),
-      uuid: String(p.uuid || ''),
-      group: String(p.group || 'guest'),
-      accountName: String(p.username || ''),
-      active: p.active !== false,
-      state: Number(p.state || 10),
-      team: Number(p.team || 0),
-      mute: Boolean(p.muted),
-      tileX: Number(p.position?.x || Math.round(server.world.maxTilesX / 2)),
-      tileY: Number(p.position?.y || Math.round(server.world.maxTilesY * 0.28)),
-      registered: new Date().toISOString(),
-    }));
+    server.players = await mapPlayers(playersRes.data.players, async player => {
+      const result = await proxyTShockRequest(server.remoteUrl, server.remoteToken, '/v4/players/read', { player }, 'GET', 1000);
+      return result.ok ? result.data : null;
+    });
     syncedSections.push('players');
-  } else if (playersRes.error) {
+  } else {
+    server.players = [];
     errors.push(`players: ${playersRes.error}`);
   }
 
