@@ -77,17 +77,20 @@ export function MovePlayer({ root, player, players, tile, worldId, close }: {
   async function confirm() {
     setBusy(true);
     try {
-      await apiFetch(root + '/teleport', { method: 'POST', body: JSON.stringify({
-        id: player.id, name: player.name, confirmed: true, worldId, target, ...tile,
-      }) });
+      const res = await apiFetch<{ message?: string; confirmed?: boolean }>(root + '/teleport', {
+        method: 'POST',
+        body: JSON.stringify({
+          id: player.id, name: player.name, confirmed: true, worldId, target, ...tile,
+        }),
+      });
       setSent(true);
-      setState('Command sent. Check the player position or console for the result.');
+      setState(res.message || 'Teleport complete.');
     } catch (e: any) { setState(e.message); }
     finally { setBusy(false); }
   }
   return <div className="atlas-mask"><div className="atlas-dialog" role="dialog" aria-modal="true" aria-label="Confirm teleport">
     <h3>Teleport {player.name}</h3>
-    {tile ? <p>Move to tile <b>{tile.x}, {tile.y}</b>? Check for hazards before moving. The server rejects solid blocks and lava.</p> :
+    {tile ? <p>Move to tile <b>{tile.x}, {tile.y}</b>? If the clicked tile is solid ground, the player is nudged safely onto the open space right above it.</p> :
       <><select aria-label="Destination player" value={target} onChange={e => setTarget(e.target.value)} disabled={busy || sent}>
         <option value="">Select destination player</option>
         {players.filter(p => p !== active && !p.dead).map(p => <option key={playerKey(p)}>{p.name}</option>)}

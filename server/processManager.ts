@@ -70,6 +70,7 @@ interface ManagedProcess {
   portPollTimer: NodeJS.Timeout | null;
   restPollTimer: NodeJS.Timeout | null;
   sawShutdownOutput: boolean;
+  mapTeleportReady: boolean;
 }
 
 class ProcessManager extends EventEmitter {
@@ -334,6 +335,7 @@ class ProcessManager extends EventEmitter {
       portPollTimer: null,
       restPollTimer: null,
       sawShutdownOutput: false,
+      mapTeleportReady: false,
     };
 
     const markReady = (reason: string) => {
@@ -414,6 +416,18 @@ class ProcessManager extends EventEmitter {
       for (const rawLine of lines) {
         const line = rawLine.trim();
         if (!line) continue;
+
+        // Intercept WorldgenPacketGuard readiness & real-time teleport results
+        if (/\[WorldgenPacketGuard\]\s+ACTIVE\s+v(1\.[2-9]|[2-9]\.)/i.test(line) || line.startsWith('[TSHOCKER_TP_READY]')) {
+          proc.mapTeleportReady = true;
+        }
+        if (line.startsWith('[TSHOCKER_TP] ')) {
+          try {
+            const payload = JSON.parse(line.slice('[TSHOCKER_TP] '.length));
+            this.emit('teleport-result', { serverId: server.id, ...payload });
+          } catch {}
+          continue;
+        }
 
         // Intercept real-time telemetry emitted by server-only WorldgenPacketGuard mod (never spams console!)
         if (line.startsWith('[TSHOCKER_LIVE] ')) {
@@ -733,7 +747,7 @@ class ProcessManager extends EventEmitter {
 
       const guardTmod = path.join(modsDir, 'WorldgenPacketGuard.tmod');
       const guardVerFile = path.join(modsDir, '.worldgen-packet-guard.ver');
-      const GUARD_VERSION = '1.2.0';
+      const GUARD_VERSION = '1.2.1';
       const installedVer = fs.existsSync(guardVerFile) ? fs.readFileSync(guardVerFile, 'utf8').trim() : '';
       if (!fs.existsSync(guardTmod) || installedVer !== GUARD_VERSION) {
         const tmpRoot = path.join(serverDir, '.wpg-build');
@@ -794,7 +808,8 @@ namespace WorldgenPacketGuard
             if (method != null)
             {
                 MonoModHooks.Add(method, (HookSendData)GuardSendData);
-                Console.WriteLine("[WorldgenPacketGuard] ACTIVE v${GUARD_VERSION}: worldgen packet guard + live map telemetry.");
+                Console.WriteLine("[WorldgenPacketGuard] ACTIVE v${GUARD_VERSION}: worldgen packet guard + live map telemetry + teleport.");
+                Console.WriteLine("[TSHOCKER_TP_READY] ${GUARD_VERSION}");
             }
         }
 
@@ -830,25 +845,115 @@ namespace WorldgenPacketGuard
     {
         public override string Command => "tshockermapmove";
         public override CommandType Type => CommandType.Console;
-        public override bool IsCaseSensitive => true;
+        public override bool IsCaseSensitive => false;
+
+        private static string Esc(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            return s.Replace("\\\\", "\\\\\\\\").Replace("\\"", "\\\\\\"").Replace("\\r", "").Replace("\\n", "");
+        }
+
+        private static void Reply(bool ok, string msg, int x = 0, int y = 0, string name = "")
+        {
+            if (ok)
+            {
+                Console.WriteLine("[TSHOCKER_TP] {\\"ok\\":true,\\"x\\":" + x + ",\\"y\\":" + y + ",\\"name\\":\\"" + Esc(name) + "\\"}");
+                Console.WriteLine("[Map] Teleported " + name + " to (" + x + ", " + y + ").");
+            }
+            else
+            {
+                Console.WriteLine("[TSHOCKER_TP] {\\"ok\\":false,\\"error\\":\\"" + Esc(msg) + "\\"}");
+                Console.WriteLine("[Map] Teleport failed: " + msg);
+            }
+        }
+
         public override void Action(CommandCaller caller, string input, string[] args)
         {
-            if (caller.CommandType != CommandType.Console || args.Length != 5 ||
-                !int.TryParse(args[0], out int slot) || !int.TryParse(args[2], out int world) ||
-                !int.TryParse(args[3], out int x) || !int.TryParse(args[4], out int y)) return;
-            Main.QueueMainThreadAction(() => {
-                if (world != Main.worldID || !WorldGen.InWorld(x, y, 10) || slot < 0 || slot >= Main.maxPlayers) return;
-                var p = Main.player[slot];
-                if (p == null || !p.active || p.dead || Convert.ToBase64String(Encoding.UTF8.GetBytes(p.name)) != args[1]) return;
-                var point = new Microsoft.Xna.Framework.Vector2(x * 16 + 8 - p.width / 2, y * 16 + 8 - p.height / 2);
-                if (Collision.SolidCollision(point, p.width, p.height) || Collision.LavaCollision(point, p.width, p.height))
+            if (caller.CommandType != CommandType.Console)
+            {
+                Reply(false, "Map teleport can only run from the server console.");
+                return;
+            }
+            if (args.Length != 5 ||
+                !int.TryParse(args[0], out int slot) ||
+                !int.TryParse(args[2], out int world) ||
+                !int.TryParse(args[3], out int x) ||
+                !int.TryParse(args[4], out int y))
+            {
+                Reply(false, "Invalid teleport command arguments.");
+                return;
+            }
+            Main.QueueMainThreadAction(() =>
+            {
+                try
                 {
-                    Console.WriteLine("[Map] Destination blocked or in lava.");
-                    return;
+                    if (world != Main.worldID)
+                    {
+                        Reply(false, "Active world changed. Refresh the map and try again.");
+                        return;
+                    }
+                    if (!WorldGen.InWorld(x, y, 10) || slot < 0 || slot >= Main.maxPlayers)
+                    {
+                        Reply(false, "Coordinates or player slot out of range.");
+                        return;
+                    }
+                    var p = Main.player[slot];
+                    if (p == null || !p.active)
+                    {
+                        Reply(false, "Player is no longer online.");
+                        return;
+                    }
+                    if (p.dead)
+                    {
+                        Reply(false, "Cannot teleport a dead player. Wait for respawn.");
+                        return;
+                    }
+                    if (Convert.ToBase64String(Encoding.UTF8.GetBytes(p.name)) != args[1])
+                    {
+                        Reply(false, "Player identity changed. Refresh and try again.");
+                        return;
+                    }
+
+                    // Find the nearest clear standing spot: exact click first, then nudge upward onto surface/floor (up to 16 tiles), then slightly down.
+                    int destX = x;
+                    int destY = -1;
+                    bool hitLava = false;
+                    int[] offsets = new[] { 0, -1, -2, -3, -4, -5, -6, -7, -8, -9, -10, -12, -14, -16, 1, 2, 3, 4 };
+                    foreach (int dy in offsets)
+                    {
+                        int cy = y + dy;
+                        if (!WorldGen.InWorld(destX, cy, 10)) continue;
+                        var candidate = new Microsoft.Xna.Framework.Vector2(destX * 16 + 8 - p.width / 2f, cy * 16 + 8 - p.height / 2f);
+                        if (Collision.LavaCollision(candidate, p.width, p.height))
+                        {
+                            hitLava = true;
+                            continue;
+                        }
+                        if (!Collision.SolidCollision(candidate, p.width, p.height))
+                        {
+                            destY = cy;
+                            break;
+                        }
+                    }
+
+                    if (destY < 0)
+                    {
+                        Reply(false, hitLava ? "Destination is in lava." : "Destination is buried inside solid blocks. Click open air or closer to the surface.");
+                        return;
+                    }
+
+                    var point = new Microsoft.Xna.Framework.Vector2(destX * 16 + 8 - p.width / 2f, destY * 16 + 8 - p.height / 2f);
+                    p.velocity = Microsoft.Xna.Framework.Vector2.Zero;
+                    p.fallStart = destY;
+                    RemoteClient.CheckSection(slot, point);
+                    p.Teleport(point, 1);
+                    NetMessage.SendData(MessageID.TeleportEntity, -1, -1, null, 0, slot, point.X, point.Y, 1);
+                    Reply(true, "", destX, destY, p.name);
                 }
-                RemoteClient.CheckSection(slot, point);
-                p.Teleport(point, 1);
-                NetMessage.SendData(MessageID.TeleportEntity, -1, -1, null, 0, slot, point.X, point.Y, 1);
+                catch (Exception ex)
+                {
+                    Reply(false, ex.Message);
+                }
             });
         }
     }
@@ -1005,6 +1110,30 @@ namespace WorldgenPacketGuard
       await new Promise((r) => setTimeout(r, 250));
     }
     return { ready: false, status: this.getStatus(serverId).runtimeStatus, error: `Timed out waiting for port ${port} to open.` };
+  }
+
+  isMapTeleportReady(serverId: string): boolean {
+    const proc = this.procs.get(serverId);
+    return Boolean(proc && proc.status === 'running' && (proc.engine === 'tshock' || proc.mapTeleportReady));
+  }
+
+  waitForTeleportResult(serverId: string, timeoutMs = 2500): Promise<{ ok: boolean; error?: string; x?: number; y?: number; name?: string } | null> {
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (val: { ok: boolean; error?: string; x?: number; y?: number; name?: string } | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.off('teleport-result', onRes);
+        resolve(val);
+      };
+      const onRes = (evt: any) => {
+        if (evt?.serverId !== serverId) return;
+        done({ ok: Boolean(evt.ok), error: evt.error, x: evt.x, y: evt.y, name: evt.name });
+      };
+      const timer = setTimeout(() => done(null), timeoutMs);
+      this.on('teleport-result', onRes);
+    });
   }
 
   sendCommand(server: ServerInstance, cmd: string): boolean {

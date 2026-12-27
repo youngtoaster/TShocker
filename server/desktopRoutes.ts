@@ -813,7 +813,7 @@ export function createDesktopRoutes() {
     });
   });
 
-  router.post('/servers/:id/world/teleport', (req, res) => {
+  router.post('/servers/:id/world/teleport', async (req, res) => {
     const server = appStore.servers.get(String(req.params.id));
     if (!server) return res.status(404).json({ error: 'Server not found.' });
     const runtime = processManager.getStatus(server.id);
@@ -825,6 +825,11 @@ export function createDesktopRoutes() {
     if (!player || confirmed !== true) return res.status(409).json({ error: 'Confirm an active player first.' });
     let command: string;
     if (server.engine === 'tmodloader') {
+      if (!processManager.isMapTeleportReady(server.id)) {
+        return res.status(409).json({
+          error: 'Restart the server once to load the updated WorldgenPacketGuard v1.2.1 teleport module.',
+        });
+      }
       const file = resolveActiveWld(server.id);
       if (!file) return res.status(409).json({ error: 'No active world.' });
       const { meta } = parseTerrariaWorld(file);
@@ -833,6 +838,28 @@ export function createDesktopRoutes() {
         return res.status(400).json({ error: 'Choose a point inside the active world, away from its edges.' });
       }
       command = `tshockermapmove ${player.id} ${Buffer.from(player.name).toString('base64')} ${meta.worldId} ${x} ${y}`;
+      const waitPromise = processManager.waitForTeleportResult(server.id, 3000);
+      if (!processManager.sendCommand(server, command)) {
+        return res.status(409).json({ error: 'Console unavailable.' });
+      }
+      const result = await waitPromise;
+      if (result && !result.ok) {
+        return res.status(409).json({ error: result.error || 'Teleport rejected by server.' });
+      }
+      if (result && result.ok) {
+        return res.json({
+          sent: true,
+          confirmed: true,
+          x: result.x,
+          y: result.y,
+          message: `Teleported ${result.name || player.name} to (${result.x}, ${result.y}).`,
+        });
+      }
+      return res.status(202).json({
+        sent: true,
+        confirmed: false,
+        message: 'Command sent — check the player position or Console tab if they did not move.',
+      });
     } else if (server.engine === 'tshock') {
       const destination = server.players.find(p => p.active && !p.dead && p.name === target && p !== player);
       const valid = (v: string) => /^[\p{L}\p{N} _.-]{1,24}$/u.test(v) && !/^\d+$/.test(v);
@@ -840,11 +867,14 @@ export function createDesktopRoutes() {
         return res.status(400).json({ error: 'Choose two distinct active players with unambiguous names.' });
       }
       command = `tp "${player.name}" "${destination.name}"`;
+      if (!processManager.sendCommand(server, command)) return res.status(409).json({ error: 'Console unavailable.' });
+      return res.status(202).json({
+        sent: true,
+        message: `Teleported ${player.name} to ${destination.name}.`,
+      });
     } else {
       return res.status(409).json({ error: 'This server does not support map teleport.' });
     }
-    if (!processManager.sendCommand(server, command)) return res.status(409).json({ error: 'Console unavailable.' });
-    res.status(202).json({ sent: true });
   });
 
   // --- Save world & trigger live .wld map refresh ---
