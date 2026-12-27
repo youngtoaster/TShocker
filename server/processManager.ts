@@ -166,6 +166,10 @@ class ProcessManager extends EventEmitter {
         : path.join(serverDir, 'worlds', `${server.world.name.replace(/[^a-zA-Z0-9_-]/g, '_')}.wld`);
     const worldPath = path.join(serverDir, 'worlds');
     const modPath = path.join(serverDir, 'Mods');
+    const asciiMotd = (server.motd[0] || server.name)
+      .replace(/\[c\/[0-9a-fA-F]{6}:([^\]]*)\]/g, '$1')
+      .replace(/[\u2013\u2014]/g, '-')
+      .replace(/[^\x20-\x7E]/g, '');
     const tmlCfg = [
       `world=${worldFile}`,
       `autocreate=${server.install.autoCreate || 2}`,
@@ -174,7 +178,7 @@ class ProcessManager extends EventEmitter {
       `maxplayers=${server.settings.MaxSlots || 8}`,
       `port=${server.settings.ServerPort || 7777}`,
       `password=${server.settings.ServerPassword || ''}`,
-      `motd=${server.motd[0]?.replace(/\[c\/[0-9a-fA-F]{6}:([^\]]*)\]/g, '$1') || server.name}`,
+      `motd=${asciiMotd}`,
       `worldpath=${worldPath}`,
       `modpath=${modPath}`,
       `banlist=${path.join(serverDir, 'banlist.txt')}`,
@@ -213,6 +217,24 @@ class ProcessManager extends EventEmitter {
       server.install.worldFile && fs.existsSync(server.install.worldFile)
         ? server.install.worldFile
         : path.join(serverDir, 'worlds', `${server.world.name.replace(/[^a-zA-Z0-9_-]/g, '_')}.wld`);
+
+    // Pre-flight .wld format compatibility check: fail immediately instead of hanging after 22s of mod loading!
+    if (engine === 'tmodloader' && fs.existsSync(worldFile)) {
+      try {
+        const fd = fs.openSync(worldFile, 'r');
+        const header = Buffer.alloc(4);
+        fs.readSync(fd, header, 0, 4, 0);
+        fs.closeSync(fd);
+        const wldVersion = header.readInt32LE(0);
+        if (wldVersion > 279) {
+          return {
+            ok: false,
+            error: `"${path.basename(worldFile)}" is a newer Terraria 1.4.5/1.4.6 world (format v${wldVersion}). tModLoader (Terraria 1.4.4.9) only supports up to v279. Import a 1.4.4 world in World & map or create a separate tModLoader realm.`,
+          };
+        }
+      } catch {}
+    }
+
     const launchArgs: string[] = [...spec.args];
 
     if (engine === 'vanilla') {
@@ -260,6 +282,9 @@ class ProcessManager extends EventEmitter {
         '-tmlsavedirectory',
         serverDir
       );
+      if (fs.existsSync(worldFile)) {
+        launchArgs.push('-world', worldFile);
+      }
     }
 
     const dotnetRoot = getDotnetDir();
@@ -408,6 +433,31 @@ class ProcessManager extends EventEmitter {
         ) {
           markReady(`Online on port ${port}`);
         }
+        // Detect interactive world selection menu (means world= failed to load & server is stuck waiting for input!)
+        if (
+          proc.status === 'starting' &&
+          (/^\s*n\s+new world\s*$/i.test(line) ||
+            /^\s*d\s+<number>\s+delete world\s*$/i.test(line) ||
+            /^\s*m\s+mods list\s*$/i.test(line))
+        ) {
+          const msg =
+            engine === 'tmodloader'
+              ? 'tModLoader fell back to the interactive world menu because the configured world could not be loaded (check that it is a Terraria 1.4.4 / v279 world, not a 1.4.6+ world). Import a 1.4.4 world in World & map or create a separate tModLoader realm.'
+              : 'Dedicated server fell back to the interactive world selection menu. Select or import a valid world in World & map.';
+          if (proc.portPollTimer) {
+            clearInterval(proc.portPollTimer);
+            proc.portPollTimer = null;
+          }
+          proc.status = 'crashed';
+          server.status = 'stopped';
+          proc.startJob?.fail(msg);
+          proc.startJob = null;
+          server.addLog('error', engine === 'tshock' ? 'TShock' : engine === 'vanilla' ? 'Terraria' : 'tModLoader', msg);
+          this.emit('status', { serverId: server.id, status: 'crashed', pid: child.pid, engine });
+          setTimeout(() => killProcessTree(child), 500);
+          continue;
+        }
+
         // Detect fatal crash / console hang (e.g. tModLoader ReadKey crash after mod error)
         if (
           /main engine crash/i.test(line) ||
