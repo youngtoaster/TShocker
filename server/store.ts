@@ -8,7 +8,7 @@ import type { ServerPreset } from './presets.ts';
 import { getDataRoot } from './paths.ts';
 import { processManager, type ServerEngine } from './processManager.ts';
 
-export const APP_VERSION = '7.6.3';
+export const APP_VERSION = '7.7.0';
 export const TSHOCK_VERSION = '6.2.1';
 export const TERRARIA_VERSION = '1.4.5.8';
 
@@ -108,6 +108,13 @@ export interface PlayerEntry {
   tileX: number;
   tileY: number;
   registered: string;
+  hp?: number;
+  maxHp?: number;
+  mp?: number;
+  maxMp?: number;
+  dead?: boolean;
+  hasCoords?: boolean;
+  heldItem?: string;
 }
 
 export interface LogEntry {
@@ -756,7 +763,8 @@ export class ServerInstance {
     s.regions = Array.isArray(data.regions) ? data.regions : [];
     s.backups = Array.isArray(data.backups) ? data.backups : [];
     s.plugins = Array.isArray(data.plugins) ? data.plugins : [];
-    s.players = Array.isArray(data.players) ? data.players : [];
+    // Never restore stale local players across app restarts — live players come strictly from active server!
+    s.players = [];
     s.tokens.clear();
     if (Array.isArray(data.tokens)) {
       for (const pair of data.tokens) {

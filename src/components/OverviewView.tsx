@@ -768,7 +768,7 @@ export default function OverviewView({
               </div>
               <div className="bg-[#090d12]">
                 <img
-                  src={`/api/servers/${server.id}/world/map-image?w=920&h=240&v=${parsedWorld.modifiedAt}`}
+                  src={`/api/servers/${server.id}/world/map-image?w=1400&h=400&v=${parsedWorld.modifiedAt}`}
                   alt={`Preview of ${parsedWorld.name}`}
                   className="w-full h-44 object-cover block"
                 />

@@ -46,13 +46,6 @@ class BinaryReader {
     return v;
   }
 
-  i64(): bigint {
-    if (this.offset + 8 > this.buf.length) return 0n;
-    const v = this.buf.readBigInt64LE(this.offset);
-    this.offset += 8;
-    return v;
-  }
-
   f64(): number {
     if (this.offset + 8 > this.buf.length) return 0;
     const v = this.buf.readDoubleLE(this.offset);
@@ -69,7 +62,6 @@ class BinaryReader {
   }
 
   str(): string {
-    // .NET BinaryReader 7-bit encoded length-prefixed UTF-8 string
     let len = 0;
     let shift = 0;
     while (shift < 35 && this.offset < this.buf.length) {
@@ -83,6 +75,22 @@ class BinaryReader {
     this.offset += len;
     return s;
   }
+}
+
+export interface WorldPoi {
+  kind: 'spawn' | 'dungeon' | 'shimmer' | 'temple' | 'island';
+  label: string;
+  x: number;
+  y: number;
+}
+
+export interface WorldBiomeStats {
+  totalSolidTiles: number;
+  corruptPct: number;
+  crimsonPct: number;
+  hallowPct: number;
+  junglePct: number;
+  snowPct: number;
 }
 
 export interface ParsedWorldMeta {
@@ -117,6 +125,8 @@ export interface ParsedWorldMeta {
   shadowOrbSmashed: boolean;
   bosses: Array<{ name: string; defeated: boolean }>;
   tileCountSampled: number;
+  pois: WorldPoi[];
+  biomes: WorldBiomeStats;
 }
 
 // Authentic Terraria map RGB color lookup for major tiles
@@ -124,34 +134,54 @@ const TILE_COLORS: Record<number, [number, number, number]> = {
   0: [151, 107, 75], // Dirt
   1: [128, 128, 128], // Stone
   2: [28, 216, 94], // Grass
-  3: [28, 216, 94], // Plants
-  5: [151, 107, 75], // Trees
+  3: [34, 185, 86], // Plants
+  4: [255, 224, 96], // Torch
+  5: [145, 102, 68], // Trees
   6: [189, 159, 139], // Iron
   7: [190, 118, 70], // Copper
   8: [232, 200, 74], // Gold
   9: [185, 200, 206], // Silver
+  10: [148, 104, 72], // Closed Door
+  12: [224, 62, 126], // Life Crystal
+  13: [150, 200, 220], // Bottles
+  14: [140, 100, 65], // Table
+  15: [140, 100, 65], // Chair
+  16: [140, 140, 145], // Anvil
+  17: [120, 110, 110], // Furnace
+  18: [155, 110, 72], // Work Bench
+  19: [168, 124, 88], // Platform
+  21: [214, 168, 48], // Chest
   22: [121, 110, 214], // Demonite
   23: [141, 137, 223], // Corrupt Grass
+  24: [121, 110, 214], // Corrupt Plants
   25: [109, 90, 128], // Ebonstone
+  26: [115, 82, 152], // Demon Altar
+  28: [160, 112, 86], // Pots
   30: [169, 125, 93], // Wood
+  31: [165, 82, 120], // Shadow Orb / Crimson Heart
   32: [109, 90, 128], // Corrupt Thorns
   37: [104, 86, 84], // Meteorite
-  38: [146, 81, 68], // Gray Brick / Red
+  38: [146, 81, 68], // Gray Brick
   39: [181, 98, 73], // Red Brick
   40: [146, 81, 68], // Clay
   41: [66, 84, 109], // Blue Dungeon Brick
   43: [84, 116, 98], // Green Dungeon Brick
   44: [148, 86, 114], // Pink Dungeon Brick
   45: [185, 164, 23], // Gold Brick
+  46: [185, 198, 206], // Silver Brick
+  47: [188, 122, 74], // Copper Brick
   48: [160, 175, 190], // Spike
+  50: [120, 96, 72], // Books
   51: [220, 225, 230], // Cobweb
   53: [211, 198, 111], // Sand
   54: [200, 240, 255], // Glass
   56: [86, 62, 110], // Obsidian
   57: [68, 68, 76], // Ash
-  58: [173, 53, 53], // Hellstone
+  58: [195, 58, 52], // Hellstone
   59: [92, 68, 73], // Mud
   60: [143, 215, 29], // Jungle Grass
+  61: [130, 198, 36], // Jungle Plants
+  62: [100, 168, 38], // Jungle Vines
   63: [104, 152, 235], // Sapphire
   64: [222, 70, 70], // Ruby
   65: [56, 200, 110], // Emerald
@@ -159,8 +189,10 @@ const TILE_COLORS: Record<number, [number, number, number]> = {
   67: [178, 92, 230], // Amethyst
   68: [190, 236, 250], // Diamond
   70: [93, 127, 255], // Mushroom Grass
+  71: [120, 150, 255], // Glowing Mushroom
   75: [86, 62, 110], // Obsidian Brick
-  76: [173, 53, 53], // Hellstone Brick
+  76: [195, 58, 52], // Hellstone Brick
+  77: [92, 78, 80], // Hellforge
   107: [52, 130, 214], // Cobalt
   108: [214, 96, 176], // Mythril
   109: [78, 207, 244], // Hallowed Grass
@@ -168,18 +200,25 @@ const TILE_COLORS: Record<number, [number, number, number]> = {
   112: [128, 112, 138], // Ebonsand
   116: [220, 208, 218], // Pearlsand
   117: [181, 172, 190], // Pearlstone
-  123: [128, 128, 128], // Silt
+  118: [168, 156, 180], // Pearlstone Brick
+  119: [190, 168, 128], // Iridescent Brick
+  120: [122, 92, 94], // Mudstone
+  123: [132, 132, 136], // Silt
   147: [211, 236, 241], // Snow
+  148: [182, 208, 224], // Snow Brick
+  151: [176, 146, 112], // Sandstone Brick
   161: [144, 195, 232], // Ice
-  162: [191, 185, 192], // Thin Ice
+  162: [191, 218, 235], // Thin Ice
   163: [174, 145, 214], // Purple Ice
-  164: [218, 120, 120], // Pink Ice
+  164: [218, 120, 168], // Pink Ice
+  165: [180, 205, 218], // Stalactites
   166: [210, 186, 118], // Tin
   167: [108, 126, 140], // Lead
   168: [164, 188, 162], // Tungsten
   169: [204, 216, 224], // Platinum
+  170: [180, 232, 248], // Glass / Ice Brick
   189: [232, 240, 248], // Cloud
-  190: [126, 136, 148], // Dirtiest / Sunplate
+  190: [126, 136, 148], // Ebonwood / misc
   191: [151, 107, 75], // Living Wood
   192: [28, 216, 94], // Leaf
   196: [185, 210, 232], // Rain Cloud
@@ -187,56 +226,248 @@ const TILE_COLORS: Record<number, [number, number, number]> = {
   200: [208, 100, 104], // Red Ice
   202: [218, 180, 74], // Sunplate
   203: [165, 62, 68], // Crimstone
-  204: [195, 60, 65], // Crimtane
+  204: [210, 62, 68], // Crimtane
   211: [138, 222, 74], // Chlorophyte
-  221: [144, 210, 185], // Palladium/Orichalcum
+  213: [168, 132, 92], // Rope
+  215: [255, 160, 60], // Campfire
+  221: [228, 150, 92], // Palladium
   222: [212, 110, 198], // Orichalcum
   223: [214, 78, 86], // Titanium
-  224: [170, 160, 146], // Slush
-  225: [90, 118, 72], // Hive
+  224: [170, 178, 186], // Slush
+  225: [218, 176, 56], // Hive
   226: [141, 56, 0], // Lihzahrd Brick
   229: [224, 178, 42], // Honey Block
   230: [224, 148, 46], // Crispy Honey
+  231: [212, 174, 48], // Larva
+  232: [140, 96, 58], // Wooden Spike
   234: [180, 96, 86], // Crimsand
-  367: [50, 46, 56], // Marble / Granite
-  368: [58, 62, 118], // Granite
+  236: [152, 224, 68], // Life Fruit
+  237: [224, 182, 54], // Lihzahrd Altar
+  238: [236, 98, 176], // Plantera's Bulb
+  314: [156, 164, 172], // Minecart Track
+  323: [150, 112, 68], // Palm Tree
+  352: [192, 182, 190], // Crimtane Thorns
+  367: [224, 228, 236], // Marble
+  368: [58, 66, 128], // Granite
+  369: [198, 206, 218], // Smooth Marble
+  370: [68, 78, 150], // Smooth Granite
   383: [216, 200, 152], // Living Mahogany
+  384: [140, 192, 56], // Mahogany Leaf
   396: [178, 128, 68], // Sandstone
   397: [196, 156, 86], // Hardened Sand
-  402: [141, 56, 0], // Temple
+  398: [128, 102, 134], // Corrupt Hardened Sand
+  399: [182, 92, 86], // Crimson Hardened Sand
+  400: [124, 92, 132], // Corrupt Sandstone
+  401: [168, 78, 72], // Crimson Sandstone
+  402: [214, 188, 206], // Hallowed Hardened Sand
+  403: [196, 164, 194], // Hallowed Sandstone
   404: [186, 164, 110], // Desert Fossil
-  661: [120, 140, 200], // Shimmer/Aether
+  467: [204, 146, 56], // Chest2
+  470: [154, 168, 182], // Track / Pylon
+  518: [255, 196, 80], // Relic / Trophy
+  597: [96, 236, 224], // Teleportation Pylon
+  633: [78, 74, 92], // Ash Grass
+  634: [96, 82, 104], // Ash Tree
+  635: [128, 92, 88], // Ash Wood
+  661: [148, 118, 220], // Aetherium
+  662: [166, 132, 240], // Shimmer Brick
+  663: [182, 220, 244], // Echo Block
 };
 
-// Wall fallback colors (muted background tones)
-const WALL_COLORS: Record<number, [number, number, number]> = {
-  1: [42, 44, 52], // Stone wall
-  2: [68, 48, 34], // Dirt wall
-  3: [52, 42, 64], // Ebonstone wall
-  7: [36, 46, 62], // Blue Dungeon wall
-  8: [42, 58, 48], // Green Dungeon wall
-  9: [72, 42, 56], // Pink Dungeon wall
-  15: [54, 42, 44], // Mud wall
-  27: [84, 72, 54], // Wood wall
-  40: [86, 98, 110], // Snow wall
-  54: [48, 52, 64], // Spider/cave
-  64: [46, 66, 30], // Jungle wall
-  71: [62, 86, 112], // Ice wall
-  78: [40, 40, 44], // Living wood
-  83: [74, 34, 36], // Crimstone wall
-  87: [78, 36, 16], // Lihzahrd wall
-  178: [24, 24, 30], // Marble
-  180: [24, 26, 48], // Granite
-  187: [96, 70, 40], // Sandstone wall
-  216: [106, 82, 46], // Hardened sand wall
+const TILE_NAMES: Record<number, string> = {
+  0: 'Dirt',
+  1: 'Stone',
+  2: 'Grass',
+  3: 'Plants',
+  4: 'Torch',
+  5: 'Tree',
+  6: 'Iron Ore',
+  7: 'Copper Ore',
+  8: 'Gold Ore',
+  9: 'Silver Ore',
+  10: 'Door',
+  12: 'Life Crystal',
+  14: 'Table',
+  15: 'Chair',
+  16: 'Anvil',
+  17: 'Furnace',
+  18: 'Work Bench',
+  19: 'Platform',
+  21: 'Chest',
+  22: 'Demonite Ore',
+  23: 'Corrupt Grass',
+  25: 'Ebonstone',
+  26: 'Demon / Crimson Altar',
+  28: 'Pot',
+  30: 'Wood',
+  31: 'Shadow Orb / Crimson Heart',
+  32: 'Corrupt Thorns',
+  37: 'Meteorite',
+  38: 'Gray Brick',
+  39: 'Red Brick',
+  40: 'Clay',
+  41: 'Blue Dungeon Brick',
+  43: 'Green Dungeon Brick',
+  44: 'Pink Dungeon Brick',
+  45: 'Gold Brick',
+  46: 'Silver Brick',
+  47: 'Copper Brick',
+  48: 'Spike',
+  51: 'Cobweb',
+  53: 'Sand',
+  54: 'Glass',
+  56: 'Obsidian',
+  57: 'Ash',
+  58: 'Hellstone',
+  59: 'Mud',
+  60: 'Jungle Grass',
+  63: 'Sapphire',
+  64: 'Ruby',
+  65: 'Emerald',
+  66: 'Topaz',
+  67: 'Amethyst',
+  68: 'Diamond',
+  70: 'Glowing Mushroom Grass',
+  71: 'Glowing Mushroom',
+  75: 'Obsidian Brick',
+  76: 'Hellstone Brick',
+  77: 'Hellforge',
+  107: 'Cobalt Ore',
+  108: 'Mythril Ore',
+  109: 'Hallowed Grass',
+  111: 'Adamantite Ore',
+  112: 'Ebonsand',
+  116: 'Pearlsand',
+  117: 'Pearlstone',
+  123: 'Silt',
+  147: 'Snow',
+  161: 'Ice',
+  162: 'Thin Ice',
+  163: 'Purple Ice',
+  164: 'Pink Ice',
+  166: 'Tin Ore',
+  167: 'Lead Ore',
+  168: 'Tungsten Ore',
+  169: 'Platinum Ore',
+  189: 'Cloud',
+  191: 'Living Wood',
+  192: 'Living Leaf',
+  196: 'Rain Cloud',
+  199: 'Crimson Grass',
+  200: 'Red Ice',
+  202: 'Sunplate Block',
+  203: 'Crimstone',
+  204: 'Crimtane Ore',
+  211: 'Chlorophyte Ore',
+  213: 'Rope',
+  215: 'Campfire',
+  221: 'Palladium Ore',
+  222: 'Orichalcum Ore',
+  223: 'Titanium Ore',
+  224: 'Slush',
+  225: 'Hive',
+  226: 'Lihzahrd Brick',
+  229: 'Honey Block',
+  230: 'Crispy Honey',
+  231: 'Queen Bee Larva',
+  234: 'Crimsand',
+  236: 'Life Fruit',
+  237: 'Lihzahrd Altar',
+  238: "Plantera's Bulb",
+  314: 'Minecart Track',
+  367: 'Marble',
+  368: 'Granite',
+  383: 'Living Mahogany',
+  396: 'Sandstone',
+  397: 'Hardened Sand',
+  398: 'Corrupt Hardened Sand',
+  399: 'Crimson Hardened Sand',
+  400: 'Corrupt Sandstone',
+  401: 'Crimson Sandstone',
+  402: 'Hallowed Hardened Sand',
+  403: 'Hallowed Sandstone',
+  404: 'Desert Fossil',
+  467: 'Chest',
+  597: 'Pylon',
+  633: 'Ash Grass',
+  661: 'Aetherium',
+  662: 'Shimmer Brick',
 };
+
+const WALL_COLORS: Record<number, [number, number, number]> = {
+  1: [42, 44, 52],
+  2: [68, 48, 34],
+  3: [52, 42, 64],
+  7: [36, 46, 62],
+  8: [42, 58, 48],
+  9: [72, 42, 56],
+  15: [54, 42, 44],
+  27: [84, 72, 54],
+  40: [86, 98, 110],
+  54: [48, 52, 64],
+  64: [46, 66, 30],
+  71: [62, 86, 112],
+  78: [40, 40, 44],
+  83: [74, 34, 36],
+  87: [78, 36, 16],
+  178: [92, 94, 102],
+  180: [24, 28, 56],
+  187: [96, 70, 40],
+  216: [106, 82, 46],
+};
+
+const WALL_NAMES: Record<number, string> = {
+  1: 'Stone Wall',
+  2: 'Dirt Wall',
+  3: 'Ebonstone Wall',
+  7: 'Blue Dungeon Wall',
+  8: 'Green Dungeon Wall',
+  9: 'Pink Dungeon Wall',
+  15: 'Mud Wall',
+  27: 'Wood Wall',
+  40: 'Snow Wall',
+  54: 'Spider Wall',
+  64: 'Jungle Wall',
+  71: 'Ice Wall',
+  78: 'Living Wood Wall',
+  83: 'Crimstone Wall',
+  87: 'Lihzahrd Wall',
+  178: 'Marble Wall',
+  180: 'Granite Wall',
+  187: 'Sandstone Wall',
+  216: 'Hardened Sand Wall',
+};
+
+const AIR_TILE = 65535;
 
 function getTileColor(type: number): [number, number, number] {
-  return TILE_COLORS[type] || [112, 110, 108];
+  const c = TILE_COLORS[type];
+  if (c) return c;
+  // Deterministic muted hue for modded tiles (Calamity, Remnants, etc.) so modded biomes look rich and distinct!
+  const h = (type * 137) % 360;
+  const s = 0.24;
+  const l = 0.48;
+  const a = s * Math.min(l, 1 - l);
+  const f = (n: number) => {
+    const k = (n + h / 30) % 12;
+    const color = l - a * Math.max(Math.min(k - 3, 9 - k, 1), -1);
+    return Math.round(255 * color);
+  };
+  return [f(0), f(8), f(4)];
 }
 
 function getWallColor(wall: number): [number, number, number] {
-  return WALL_COLORS[wall] || [50, 46, 44];
+  return WALL_COLORS[wall] || [48, 46, 48];
+}
+
+function getTileName(type: number): string {
+  if (type === AIR_TILE) return 'Air';
+  return TILE_NAMES[type] || `Tile #${type}`;
+}
+
+function getWallName(wall: number): string {
+  if (wall === 0) return 'None';
+  return WALL_NAMES[wall] || `Wall #${wall}`;
 }
 
 function parseHeaderAndFrameBits(r: BinaryReader) {
@@ -257,7 +488,7 @@ function parseHeaderAndFrameBits(r: BinaryReader) {
       throw new Error(`Unsupported relogic file type (${fileType}). Expected world file (2).`);
     }
     revision = r.u32();
-    r.skip(8); // favorite uint64
+    r.skip(8);
   }
 
   numSections = r.i16();
@@ -267,7 +498,6 @@ function parseHeaderAndFrameBits(r: BinaryReader) {
 
   const numImportant = r.i16();
   if (numImportant > 0) {
-    const numBytes = Math.ceil(numImportant / 8);
     frameImportant = new Uint8Array(numImportant);
     let mask = 0x80;
     let cur = 0;
@@ -288,19 +518,16 @@ function parseHeaderAndFrameBits(r: BinaryReader) {
 function parseWorldHeader(r: BinaryReader, version: number) {
   const name = r.str();
   const seed = version >= 179 ? r.str() : '';
-  if (version >= 179) r.skip(8); // worldGeneratorVersion
-  if (version >= 181) r.skip(16); // UUID
+  if (version >= 179) r.skip(8);
+  if (version >= 181) r.skip(16);
   const worldId = r.i32();
-  r.skip(16); // bounds left/right/top/bottom
+  r.skip(16);
   const maxTilesY = r.i32();
   const maxTilesX = r.i32();
 
   let gameMode = 0;
-  if (version >= 209) {
-    gameMode = r.i32();
-  } else if (version >= 112) {
-    gameMode = r.bool() ? 1 : 0;
-  }
+  if (version >= 209) gameMode = r.i32();
+  else if (version >= 112) gameMode = r.bool() ? 1 : 0;
 
   const specialSeeds: string[] = [];
   if (version >= 222 && r.bool()) specialSeeds.push('Drunk');
@@ -311,19 +538,17 @@ function parseWorldHeader(r: BinaryReader, version: number) {
   if (version >= 249 && r.bool()) specialSeeds.push('Remix');
   if (version >= 266 && r.bool()) specialSeeds.push('No Traps');
   if (version >= 267 && r.bool()) specialSeeds.push('Zenith (Getfixedboi)');
-  // Terraria 1.4.5+ (version >= 290) added extra world seed flags before creationTime/spawn
   const savedAfterZenith = r.offset;
-  if (version >= 141) r.skip(8); // creationTime
-  r.skip(1); // moonType
-  r.skip(12); // treeX[3]
-  r.skip(16); // treeStyle[4]
-  r.skip(12); // caveBackX[3]
-  r.skip(16); // caveBackStyle[4]
-  r.skip(12); // ice/jungle/hell back styles
+  if (version >= 141) r.skip(8);
+  r.skip(1);
+  r.skip(12);
+  r.skip(16);
+  r.skip(12);
+  r.skip(16);
+  r.skip(12);
 
   let spawnTileX = r.i32();
   let spawnTileY = r.i32();
-  // If future/1.4.5+ extra seed bytes shifted spawnTileX/Y, resync directly from header block
   if (
     maxTilesX > 0 &&
     (spawnTileX <= 0 || spawnTileX >= maxTilesX || spawnTileY <= 0 || spawnTileY >= maxTilesY)
@@ -380,16 +605,15 @@ function parseWorldHeader(r: BinaryReader, version: number) {
   const downedPlantera = r.bool();
   const downedGolem = r.bool();
   const downedSlimeKing = version >= 118 ? r.bool() : false;
-  r.skip(3); // savedGoblin, savedWizard, savedMech
-  r.skip(3); // downedGoblins, downedClown, downedFrost
+  r.skip(3);
+  r.skip(3);
   const downedPirates = r.bool();
   const shadowOrbSmashed = r.bool();
-  r.skip(1); // spawnMeteor
-  r.skip(1); // shadowOrbCount
+  r.skip(1);
+  r.skip(1);
   const altarCount = r.i32();
   const hardmode = r.bool();
 
-  // Best-effort read for post-1.4.4 extra bosses (guarded if 1.4.5 changed layout)
   let downedFishron = false;
   let downedCultist = false;
   let downedMoonLord = false;
@@ -397,28 +621,27 @@ function parseWorldHeader(r: BinaryReader, version: number) {
   let downedQueenSlime = false;
   let downedDeerclops = false;
   try {
-    if (version >= 257) r.skip(1); // afterPartyOfDoom
-    r.skip(4 + 4 + 4 + 4); // invasionDelay, invasionSize, invasionType, invasionX
-    if (version >= 118) r.skip(8); // slimeRainTime
-    if (version >= 113) r.skip(1); // sundialCooldown
-    r.skip(1 + 4 + 4); // raining, rainTime, maxRain
-    r.skip(12); // savedOreTiers cobalt/mythril/adamantite
-    r.skip(8); // tree/corrupt/jungle/snow/hallow/crimson/desert/ocean BG
-    r.skip(4 + 4 + 2 + 1 + 4); // cloudBGActive, numClouds, windSpeed, anglerCount, savedAngler, anglerQuest
-    if (version >= 104) r.skip(1); // savedStylist
-    if (version >= 129) r.skip(1); // savedTaxCollector
-    if (version >= 201) r.skip(1); // savedGolfer
-    r.skip(4); // invasionSizeStart
-    r.skip(4); // cultistDelay
+    if (version >= 257) r.skip(1);
+    r.skip(16);
+    if (version >= 118) r.skip(8);
+    if (version >= 113) r.skip(1);
+    r.skip(9);
+    r.skip(12);
+    r.skip(8);
+    r.skip(15);
+    if (version >= 104) r.skip(1);
+    if (version >= 129) r.skip(1);
+    if (version >= 201) r.skip(1);
+    r.skip(8);
     const npcKillLen = r.i16();
     if (npcKillLen >= 0 && npcKillLen < 2000) {
       r.skip(npcKillLen * 4);
-      if (version >= 140) r.skip(1); // fastForwardTimeToDawn
+      if (version >= 140) r.skip(1);
       downedFishron = r.bool();
-      r.skip(1); // downedMartians
+      r.skip(1);
       downedCultist = r.bool();
       downedMoonLord = r.bool();
-      r.skip(4); // downedHalloweenKing..ChristmasQueen
+      r.skip(4);
       downedEmpress = version >= 225 ? r.bool() : false;
       downedQueenSlime = version >= 225 ? r.bool() : false;
       downedDeerclops = version >= 247 ? r.bool() : false;
@@ -445,11 +668,8 @@ function parseWorldHeader(r: BinaryReader, version: number) {
     { name: 'Moon Lord', defeated: downedMoonLord },
   ];
 
-  // Ensure unused variable warning avoided
   void downedMechAny;
   void downedPirates;
-
-  const difficultyLabel = ['Classic', 'Expert', 'Master', 'Journey'][gameMode] || 'Classic';
 
   return {
     name,
@@ -458,7 +678,7 @@ function parseWorldHeader(r: BinaryReader, version: number) {
     maxTilesX,
     maxTilesY,
     gameMode,
-    difficultyLabel,
+    difficultyLabel: ['Classic', 'Expert', 'Master', 'Journey'][gameMode] || 'Classic',
     worldSurface,
     rockLayer,
     spawnTileX,
@@ -479,7 +699,6 @@ function parseWorldHeader(r: BinaryReader, version: number) {
   };
 }
 
-// Fast PNG encoder (RGB or RGBA)
 function crc32(buf: Buffer): number {
   let c = 0xffffffff;
   for (let i = 0; i < buf.length; i++) {
@@ -508,8 +727,8 @@ function encodeRgbPng(width: number, height: number, rgb: Uint8Array): Buffer {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 2; // RGB
+  ihdr[8] = 8;
+  ihdr[9] = 2;
   const idat = zlib.deflateSync(raw, { level: 3 });
   return Buffer.concat([
     Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
@@ -519,42 +738,209 @@ function encodeRgbPng(width: number, height: number, rgb: Uint8Array): Buffer {
   ]);
 }
 
-// Cache rendered PNGs by filePath + mtimeMs + width + height
+function bgColorAt(
+  yFrac: number,
+  surfFrac: number,
+  rockFrac: number,
+  dayTime: boolean,
+  bloodMoon: boolean
+): [number, number, number] {
+  if (yFrac < surfFrac) {
+    const t = yFrac / Math.max(0.01, surfFrac);
+    if (bloodMoon) return [Math.round(42 + t * 88), Math.round(10 + t * 18), Math.round(18 + t * 24)];
+    if (!dayTime) return [Math.round(10 + t * 18), Math.round(16 + t * 26), Math.round(36 + t * 38)];
+    return [Math.round(42 + t * 94), Math.round(118 + t * 66), Math.round(196 + t * 44)];
+  }
+  if (yFrac < rockFrac) return [68, 48, 34];
+  if (yFrac < 0.86) return [46, 48, 54];
+  return [38, 18, 16];
+}
+
+// Single-world decoded tile grid cache for instant 1:1 zoomed slices & hover tile inspection
+interface DecodedWorldCache {
+  filePath: string;
+  mtimeMs: number;
+  meta: ParsedWorldMeta;
+  tiles: Uint16Array; // column-major [x * maxY + y]; AIR_TILE = empty
+  walls: Uint16Array; // column-major [x * maxY + y]
+  liquids: Uint8Array; // 0=none, 1=water, 2=lava, 3=honey, 4=shimmer
+}
+
+let decodedWorldCache: DecodedWorldCache | null = null;
 const pngCache = new Map<string, { mtimeMs: number; png: Buffer; meta: ParsedWorldMeta }>();
 
-export function parseTerrariaWorld(
-  filePath: string,
-  opts: { renderPng?: boolean; outWidth?: number; outHeight?: number } = {}
-): { meta: ParsedWorldMeta; png?: Buffer } {
+function decodeWorldFull(filePath: string): DecodedWorldCache {
   const stat = fs.statSync(filePath);
-  const renderPng = Boolean(opts.renderPng);
-  const maxW = Math.min(1400, Math.max(200, opts.outWidth || 960));
-  const maxH = Math.min(600, Math.max(80, opts.outHeight || 300));
-  const cacheKey = `${filePath}|${maxW}x${maxH}`;
-
-  const cached = pngCache.get(cacheKey);
-  if (cached && cached.mtimeMs === stat.mtimeMs) {
-    return renderPng ? { meta: cached.meta, png: cached.png } : { meta: cached.meta };
+  if (decodedWorldCache && decodedWorldCache.filePath === filePath && decodedWorldCache.mtimeMs === stat.mtimeMs) {
+    return decodedWorldCache;
   }
 
   const buf = fs.readFileSync(filePath);
   const r = new BinaryReader(buf);
   const { version, revision, pointers, frameImportant } = parseHeaderAndFrameBits(r);
-
-  if (pointers.length >= 1 && pointers[0] > 0) {
-    r.offset = pointers[0];
-  }
+  if (pointers.length >= 1 && pointers[0] > 0) r.offset = pointers[0];
   const h = parseWorldHeader(r, version);
 
-  // Sanity guard against future format changes producing binary garbage in UI strings
   const safeName =
     h.name && h.name.length <= 64 && /^[\x20-\x7e\u00a0-\u024f]+$/.test(h.name)
       ? h.name
       : filePath.split(/[\\/]/).pop()?.replace(/\.wld$/i, '') || 'World';
-  const safeSeed =
-    h.seed && h.seed.length <= 64 && /^[\x20-\x7e]+$/.test(h.seed) ? h.seed : '';
-  const safeMaxX = h.maxTilesX >= 100 && h.maxTilesX <= 20000 ? h.maxTilesX : 8400;
-  const safeMaxY = h.maxTilesY >= 100 && h.maxTilesY <= 10000 ? h.maxTilesY : 2400;
+  const safeSeed = h.seed && h.seed.length <= 64 && /^[\x20-\x7e]+$/.test(h.seed) ? h.seed : '';
+  const maxX = h.maxTilesX >= 100 && h.maxTilesX <= 20000 ? h.maxTilesX : 8400;
+  const maxY = h.maxTilesY >= 100 && h.maxTilesY <= 10000 ? h.maxTilesY : 2400;
+
+  const total = maxX * maxY;
+  const tiles = new Uint16Array(total);
+  tiles.fill(AIR_TILE);
+  const walls = new Uint16Array(total);
+  const liquids = new Uint8Array(total);
+
+  let sampled = 0;
+  let totalSolid = 0;
+  let corruptCount = 0;
+  let crimsonCount = 0;
+  let hallowCount = 0;
+  let jungleCount = 0;
+  let snowCount = 0;
+
+  // POI accumulators
+  let shimmerSumX = 0;
+  let shimmerSumY = 0;
+  let shimmerCount = 0;
+  let templeSumX = 0;
+  let templeSumY = 0;
+  let templeCount = 0;
+  // Floating island buckets (binned every 160 tiles horizontally above surface)
+  const islandBins = new Map<number, { sx: number; sy: number; n: number }>();
+
+  if (pointers.length >= 2 && pointers[1] > 0 && pointers[1] < buf.length) {
+    r.offset = pointers[1];
+    for (let x = 0; x < maxX; x++) {
+      const colBase = x * maxY;
+      let y = 0;
+      while (y < maxY && r.offset < buf.length) {
+        const b1 = r.u8();
+        let b2 = 0;
+        let b3 = 0;
+        if ((b1 & 0x01) !== 0) {
+          b2 = r.u8();
+          if ((b2 & 0x01) !== 0) {
+            b3 = r.u8();
+            if ((b3 & 0x01) !== 0 && version >= 269) r.u8();
+          }
+        }
+
+        let hasTile = false;
+        let tileType = 0;
+        if ((b1 & 0x02) !== 0) {
+          hasTile = true;
+          tileType = (b1 & 0x20) !== 0 ? r.u16() : r.u8();
+          if (tileType < frameImportant.length && frameImportant[tileType] === 1) r.skip(4);
+          if ((b3 & 0x08) !== 0) r.u8();
+        }
+
+        let wallType = 0;
+        if ((b1 & 0x04) !== 0) {
+          wallType = r.u8();
+          if ((b3 & 0x10) !== 0) r.u8();
+        }
+
+        const liquidBits = (b1 & 0x18) >> 3;
+        let liqCode = 0;
+        if (liquidBits > 0) {
+          r.u8();
+          liqCode = (b3 & 0x80) !== 0 ? 4 : liquidBits;
+        }
+
+        if ((b3 & 0x40) !== 0) {
+          wallType |= r.u8() << 8;
+        }
+
+        const k = (b1 & 0xc0) >> 6;
+        let rle = 0;
+        if (k === 1) rle = r.u8();
+        else if (k === 2) rle = r.i16();
+
+        const runEnd = Math.min(maxY - 1, y + rle);
+        const len = runEnd - y + 1;
+
+        if (hasTile) {
+          tiles.fill(tileType, colBase + y, colBase + runEnd + 1);
+          sampled++;
+          totalSolid += len;
+          if (tileType === 23 || tileType === 25 || tileType === 112 || tileType === 163 || tileType === 398 || tileType === 400) corruptCount += len;
+          else if (tileType === 199 || tileType === 203 || tileType === 234 || tileType === 200 || tileType === 399 || tileType === 401) crimsonCount += len;
+          else if (tileType === 109 || tileType === 116 || tileType === 117 || tileType === 164 || tileType === 402 || tileType === 403) hallowCount += len;
+          else if (tileType === 60 || tileType === 59) jungleCount += len;
+          else if (tileType === 147 || tileType === 161) snowCount += len;
+          if (tileType === 226) {
+            templeSumX += x * len;
+            templeSumY += ((y + runEnd) / 2) * len;
+            templeCount += len;
+          }
+          if (tileType === 202 && y < h.worldSurface * 0.85) {
+            const bin = Math.floor(x / 180);
+            const cur = islandBins.get(bin) || { sx: 0, sy: 0, n: 0 };
+            cur.sx += x * len;
+            cur.sy += y * len;
+            cur.n += len;
+            islandBins.set(bin, cur);
+          }
+        }
+        if (wallType > 0) {
+          walls.fill(wallType, colBase + y, colBase + runEnd + 1);
+        }
+        if (liqCode > 0) {
+          liquids.fill(liqCode, colBase + y, colBase + runEnd + 1);
+          if (liqCode === 4) {
+            shimmerSumX += x * len;
+            shimmerSumY += ((y + runEnd) / 2) * len;
+            shimmerCount += len;
+          }
+        }
+
+        y = runEnd + 1;
+      }
+    }
+  }
+
+  const pois: WorldPoi[] = [];
+  if (h.spawnTileX > 0 && h.spawnTileY > 0) {
+    pois.push({ kind: 'spawn', label: 'Spawn', x: h.spawnTileX, y: h.spawnTileY });
+  }
+  if (h.dungeonX > 0 && h.dungeonY > 0) {
+    pois.push({ kind: 'dungeon', label: 'Dungeon', x: h.dungeonX, y: h.dungeonY });
+  }
+  if (shimmerCount > 25) {
+    pois.push({
+      kind: 'shimmer',
+      label: 'Shimmer',
+      x: Math.round(shimmerSumX / shimmerCount),
+      y: Math.round(shimmerSumY / shimmerCount),
+    });
+  }
+  if (templeCount > 150) {
+    pois.push({
+      kind: 'temple',
+      label: 'Jungle Temple',
+      x: Math.round(templeSumX / templeCount),
+      y: Math.round(templeSumY / templeCount),
+    });
+  }
+  const islands = Array.from(islandBins.values())
+    .filter((b) => b.n >= 20)
+    .sort((a, b) => a.sx / a.n - b.sx / b.n);
+  islands.forEach((b, idx) => {
+    pois.push({
+      kind: 'island',
+      label: `Island ${idx + 1}`,
+      x: Math.round(b.sx / b.n),
+      y: Math.round(b.sy / b.n),
+    });
+  });
+
+  const denom = Math.max(1, totalSolid);
+  const pct = (n: number) => Math.round((n / denom) * 1000) / 10;
 
   const meta: ParsedWorldMeta = {
     filePath,
@@ -566,194 +952,150 @@ export function parseTerrariaWorld(
     ...h,
     name: safeName,
     seed: safeSeed,
-    maxTilesX: safeMaxX,
-    maxTilesY: safeMaxY,
-    tileCountSampled: 0,
+    maxTilesX: maxX,
+    maxTilesY: maxY,
+    tileCountSampled: sampled,
+    pois,
+    biomes: {
+      totalSolidTiles: totalSolid,
+      corruptPct: pct(corruptCount),
+      crimsonPct: pct(crimsonCount),
+      hallowPct: pct(hallowCount),
+      junglePct: pct(jungleCount),
+      snowPct: pct(snowCount),
+    },
   };
 
-  if (!renderPng) {
-    return { meta };
+  decodedWorldCache = { filePath, mtimeMs: stat.mtimeMs, meta, tiles, walls, liquids };
+  return decodedWorldCache;
+}
+
+function sampleTileRgb(
+  cache: DecodedWorldCache,
+  tx: number,
+  ty: number,
+  surfFrac: number,
+  rockFrac: number
+): [number, number, number] {
+  const { maxTilesX, maxTilesY, dayTime, bloodMoon } = cache.meta;
+  if (tx < 0 || tx >= maxTilesX || ty < 0 || ty >= maxTilesY) return [12, 16, 22];
+  const idx = tx * maxTilesY + ty;
+  const t = cache.tiles[idx];
+  if (t !== AIR_TILE) {
+    return getTileColor(t);
+  }
+  const liq = cache.liquids[idx];
+  if (liq > 0) {
+    if (liq === 4) return [192, 132, 252];
+    if (liq === 1) return [16, 86, 214];
+    if (liq === 2) return [253, 68, 12];
+    if (liq === 3) return [254, 198, 28];
+  }
+  const w = cache.walls[idx];
+  if (w > 0) return getWallColor(w);
+  return bgColorAt(ty / maxTilesY, surfFrac, rockFrac, dayTime, bloodMoon);
+}
+
+export function parseTerrariaWorld(
+  filePath: string,
+  opts: { renderPng?: boolean; outWidth?: number; outHeight?: number } = {}
+): { meta: ParsedWorldMeta; png?: Buffer } {
+  const stat = fs.statSync(filePath);
+  const renderPng = Boolean(opts.renderPng);
+  const maxW = Math.min(2800, Math.max(200, opts.outWidth || 1600));
+  const maxH = Math.min(1000, Math.max(80, opts.outHeight || 500));
+  const cacheKey = `${filePath}|${maxW}x${maxH}`;
+
+  const cachedPng = pngCache.get(cacheKey);
+  if (cachedPng && cachedPng.mtimeMs === stat.mtimeMs) {
+    return renderPng ? { meta: cachedPng.meta, png: cachedPng.png } : { meta: cachedPng.meta };
   }
 
-  const maxX = Math.max(1, safeMaxX);
-  const maxY = Math.max(1, safeMaxY);
-  const outW = Math.min(maxW, maxX);
-  const outH = Math.min(maxH, maxY);
-  const rgb = new Uint8Array(outW * outH * 3);
+  const decoded = decodeWorldFull(filePath);
+  const { meta } = decoded;
+  if (!renderPng) return { meta };
 
-  // Fill sky/underground/cavern/underworld background gradient matching real surface/rock layers
-  const surfFrac = Math.max(0.08, Math.min(0.6, h.worldSurface / maxY));
-  const rockFrac = Math.max(surfFrac + 0.05, Math.min(0.85, h.rockLayer / maxY));
-  const hellFrac = 0.86;
+  const outW = Math.min(maxW, meta.maxTilesX);
+  const outH = Math.min(maxH, meta.maxTilesY);
+  const rgb = new Uint8Array(outW * outH * 3);
+  const surfFrac = Math.max(0.08, Math.min(0.6, meta.worldSurface / meta.maxTilesY));
+  const rockFrac = Math.max(surfFrac + 0.05, Math.min(0.85, meta.rockLayer / meta.maxTilesY));
 
   for (let py = 0; py < outH; py++) {
-    const f = py / outH;
-    let br = 0;
-    let bg = 0;
-    let bb = 0;
-    if (f < surfFrac) {
-      const t = f / surfFrac;
-      if (h.bloodMoon) {
-        br = Math.round(42 + t * 88);
-        bg = Math.round(10 + t * 18);
-        bb = Math.round(18 + t * 24);
-      } else if (!h.dayTime) {
-        br = Math.round(10 + t * 18);
-        bg = Math.round(16 + t * 26);
-        bb = Math.round(36 + t * 38);
-      } else {
-        br = Math.round(42 + t * 94);
-        bg = Math.round(118 + t * 66);
-        bb = Math.round(196 + t * 44);
-      }
-    } else if (f < rockFrac) {
-      br = 68;
-      bg = 48;
-      bb = 34;
-    } else if (f < hellFrac) {
-      br = 46;
-      bg = 48;
-      bb = 54;
-    } else {
-      br = 38;
-      bg = 18;
-      bb = 16;
-    }
+    const ty = Math.min(meta.maxTilesY - 1, Math.floor((py / outH) * meta.maxTilesY));
     for (let px = 0; px < outW; px++) {
-      const i = (py * outW + px) * 3;
-      rgb[i] = br;
-      rgb[i + 1] = bg;
-      rgb[i + 2] = bb;
+      const tx = Math.min(meta.maxTilesX - 1, Math.floor((px / outW) * meta.maxTilesX));
+      const [cr, cg, cb] = sampleTileRgb(decoded, tx, ty, surfFrac, rockFrac);
+      const off = (py * outW + px) * 3;
+      rgb[off] = cr;
+      rgb[off + 1] = cg;
+      rgb[off + 2] = cb;
     }
-  }
-
-  // Seek directly to exact Tile Data section pointer (pointers[1] in Terraria .wld format!)
-  if (pointers.length >= 2 && pointers[1] > 0 && pointers[1] < buf.length) {
-    r.offset = pointers[1];
-    const xScale = outW / maxX;
-    const yScale = outH / maxY;
-    let sampled = 0;
-
-    for (let x = 0; x < maxX; x++) {
-      const px = Math.min(outW - 1, Math.floor(x * xScale));
-      let y = 0;
-      while (y < maxY && r.offset < buf.length) {
-        const b1 = r.u8();
-        let b2 = 0;
-        let b3 = 0;
-        if ((b1 & 0x01) !== 0) {
-          b2 = r.u8();
-          if ((b2 & 0x01) !== 0) {
-            b3 = r.u8();
-            if ((b3 & 0x01) !== 0 && version >= 269) {
-              r.u8(); // b4 (1.4.4+ echo/illuminant/invisible)
-            }
-          }
-        }
-
-        let hasTile = false;
-        let tileType = 0;
-        if ((b1 & 0x02) !== 0) {
-          hasTile = true;
-          if ((b1 & 0x20) !== 0) {
-            tileType = r.u16();
-          } else {
-            tileType = r.u8();
-          }
-          if (tileType < frameImportant.length && frameImportant[tileType] === 1) {
-            r.skip(4); // frameX + frameY
-          }
-          if ((b3 & 0x08) !== 0) {
-            r.u8(); // tileColor paint
-          }
-        }
-
-        let wallType = 0;
-        if ((b1 & 0x04) !== 0) {
-          wallType = r.u8();
-          if ((b3 & 0x10) !== 0) {
-            r.u8(); // wallColor paint
-          }
-        }
-
-        const liquidBits = (b1 & 0x18) >> 3;
-        let isShimmer = false;
-        if (liquidBits > 0) {
-          r.u8(); // liquid amount
-          if ((b3 & 0x80) !== 0) isShimmer = true;
-        }
-
-        if ((b3 & 0x40) !== 0) {
-          wallType |= r.u8() << 8;
-        }
-
-        // RLE count
-        const k = (b1 & 0xc0) >> 6;
-        let rle = 0;
-        if (k === 1) rle = r.u8();
-        else if (k === 2) rle = r.i16();
-
-        const runEnd = Math.min(maxY - 1, y + rle);
-
-        // Determine RGB color once per RLE run!
-        let cr = -1;
-        let cg = 0;
-        let cb = 0;
-        if (hasTile) {
-          const c = getTileColor(tileType);
-          cr = c[0];
-          cg = c[1];
-          cb = c[2];
-        } else if (liquidBits > 0) {
-          if (isShimmer) {
-            cr = 188;
-            cg = 128;
-            cb = 250;
-          } else if (liquidBits === 1) {
-            cr = 9;
-            cg = 61;
-            cb = 191;
-          } else if (liquidBits === 2) {
-            cr = 253;
-            cg = 62;
-            cb = 3;
-          } else if (liquidBits === 3) {
-            cr = 254;
-            cg = 194;
-            cb = 20;
-          }
-        } else if (wallType > 0) {
-          const c = getWallColor(wallType);
-          cr = c[0];
-          cg = c[1];
-          cb = c[2];
-        }
-
-        if (cr >= 0) {
-          const pyStart = Math.min(outH - 1, Math.floor(y * yScale));
-          const pyEnd = Math.min(outH - 1, Math.floor(runEnd * yScale));
-          for (let py = pyStart; py <= pyEnd; py++) {
-            const idx = (py * outW + px) * 3;
-            rgb[idx] = cr;
-            rgb[idx + 1] = cg;
-            rgb[idx + 2] = cb;
-          }
-          sampled += 1;
-        }
-
-        y = runEnd + 1;
-      }
-    }
-
-    meta.tileCountSampled = sampled;
   }
 
   const png = encodeRgbPng(outW, outH, rgb);
   pngCache.set(cacheKey, { mtimeMs: stat.mtimeMs, png, meta });
-  // Keep cache bounded
-  if (pngCache.size > 12) {
+  if (pngCache.size > 10) {
     const firstKey = pngCache.keys().next().value;
     if (firstKey) pngCache.delete(firstKey);
   }
   return { meta, png };
+}
+
+/**
+ * Renders a razor-sharp cropped slice directly from the cached .wld tile grid
+ * (up to true 1:1 individual Terraria blocks when zoomed in!).
+ */
+export function renderWorldRegionPng(
+  filePath: string,
+  region: { x: number; y: number; w: number; h: number; outW?: number; outH?: number }
+): Buffer {
+  const decoded = decodeWorldFull(filePath);
+  const { maxTilesX, maxTilesY, worldSurface, rockLayer } = decoded.meta;
+  const rx = Math.max(0, Math.min(maxTilesX - 1, Math.floor(region.x)));
+  const ry = Math.max(0, Math.min(maxTilesY - 1, Math.floor(region.y)));
+  const rw = Math.max(16, Math.min(maxTilesX - rx, Math.ceil(region.w)));
+  const rh = Math.max(16, Math.min(maxTilesY - ry, Math.ceil(region.h)));
+
+  const outW = Math.min(1800, Math.max(64, Math.round(region.outW || Math.min(rw, 1280))));
+  const outH = Math.min(1200, Math.max(64, Math.round(region.outH || Math.min(rh, 720))));
+  const rgb = new Uint8Array(outW * outH * 3);
+  const surfFrac = Math.max(0.08, Math.min(0.6, worldSurface / maxTilesY));
+  const rockFrac = Math.max(surfFrac + 0.05, Math.min(0.85, rockLayer / maxTilesY));
+
+  for (let py = 0; py < outH; py++) {
+    const ty = Math.min(maxTilesY - 1, ry + Math.floor((py / outH) * rh));
+    for (let px = 0; px < outW; px++) {
+      const tx = Math.min(maxTilesX - 1, rx + Math.floor((px / outW) * rw));
+      const [cr, cg, cb] = sampleTileRgb(decoded, tx, ty, surfFrac, rockFrac);
+      const off = (py * outW + px) * 3;
+      rgb[off] = cr;
+      rgb[off + 1] = cg;
+      rgb[off + 2] = cb;
+    }
+  }
+
+  return encodeRgbPng(outW, outH, rgb);
+}
+
+/** Instant <1ms hover tile inspector straight from the cached binary .wld grid. */
+export function getTileInfoAt(filePath: string, x: number, y: number) {
+  const decoded = decodeWorldFull(filePath);
+  const { maxTilesX, maxTilesY } = decoded.meta;
+  const tx = Math.max(0, Math.min(maxTilesX - 1, Math.floor(x)));
+  const ty = Math.max(0, Math.min(maxTilesY - 1, Math.floor(y)));
+  const idx = tx * maxTilesY + ty;
+  const tileId = decoded.tiles[idx];
+  const wallId = decoded.walls[idx];
+  const liq = decoded.liquids[idx];
+  const liquidName = liq === 4 ? 'Shimmer' : liq === 1 ? 'Water' : liq === 2 ? 'Lava' : liq === 3 ? 'Honey' : 'None';
+  return {
+    x: tx,
+    y: ty,
+    tileId: tileId === AIR_TILE ? null : tileId,
+    tileName: getTileName(tileId),
+    wallId,
+    wallName: getWallName(wallId),
+    liquid: liquidName,
+  };
 }

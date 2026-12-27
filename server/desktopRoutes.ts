@@ -6,7 +6,7 @@ import { appStore, APP_VERSION } from './store.ts';
 import { jobManager } from './jobs.ts';
 import { processManager, checkTcpPortOpen, type ServerEngine } from './processManager.ts';
 import { getDataRoot, getDotnetDir, getEngineDir, getServerDir, getSteamCmdDir } from './paths.ts';
-import { parseTerrariaWorld } from './worldParser.ts';
+import { getTileInfoAt, parseTerrariaWorld, renderWorldRegionPng } from './worldParser.ts';
 import { getLanNetworkInfo, readDesktopConfig, writeDesktopConfig } from './network.ts';
 import { getPresetById } from './presets.ts';
 import {
@@ -125,11 +125,16 @@ export function createDesktopRoutes() {
       if (evt.serverId !== serverId) return;
       res.write(`event: world-saved\ndata: ${JSON.stringify(evt)}\n\n`);
     };
+    const onWorldLive = (evt: { serverId: string; world: unknown }) => {
+      if (evt.serverId !== serverId) return;
+      res.write(`event: world-live\ndata: ${JSON.stringify(evt)}\n\n`);
+    };
 
     processManager.on('log', onLog);
     processManager.on('status', onStatus);
     processManager.on('players', onPlayers);
     processManager.on('world-saved', onWorldSaved);
+    processManager.on('world-live', onWorldLive);
     const ping = setInterval(() => res.write(': ping\n\n'), 15000);
 
     req.on('close', () => {
@@ -138,6 +143,7 @@ export function createDesktopRoutes() {
       processManager.off('status', onStatus);
       processManager.off('players', onPlayers);
       processManager.off('world-saved', onWorldSaved);
+      processManager.off('world-live', onWorldLive);
     });
   });
 
@@ -606,14 +612,53 @@ export function createDesktopRoutes() {
     if (!wldPath) {
       return res.status(404).json({ error: 'No .wld file found for this realm yet.' });
     }
-    const outW = Number.parseInt(String(req.query.w || '960'), 10) || 960;
-    const outH = Number.parseInt(String(req.query.h || '300'), 10) || 300;
+    const outW = Number.parseInt(String(req.query.w || '1600'), 10) || 1600;
+    const outH = Number.parseInt(String(req.query.h || '500'), 10) || 500;
     try {
       const { png } = parseTerrariaWorld(wldPath, { renderPng: true, outWidth: outW, outHeight: outH });
       if (!png) return res.status(500).json({ error: 'Failed to render map image.' });
       res.setHeader('Content-Type', 'image/png');
       res.setHeader('Cache-Control', 'no-store');
       return res.send(png);
+    } catch (err: any) {
+      return res.status(422).json({ error: err.message });
+    }
+  });
+
+  // --- High-detail 1:1 cropped region slice for smooth zoomed-in map inspection ---
+  router.get('/servers/:id/world/map-region', (req, res) => {
+    const server = appStore.servers.get(String(req.params.id));
+    if (!server) return res.status(404).json({ error: 'Server not found.' });
+    const fileParam = req.query.file ? path.basename(String(req.query.file)) : undefined;
+    const wldPath = resolveActiveWld(server.id, fileParam);
+    if (!wldPath) return res.status(404).json({ error: 'No .wld file found.' });
+    try {
+      const png = renderWorldRegionPng(wldPath, {
+        x: Number(req.query.x || 0),
+        y: Number(req.query.y || 0),
+        w: Number(req.query.w || 640),
+        h: Number(req.query.h || 360),
+        outW: Number(req.query.outW || 1280),
+        outH: Number(req.query.outH || 720),
+      });
+      res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Cache-Control', 'no-store');
+      return res.send(png);
+    } catch (err: any) {
+      return res.status(422).json({ error: err.message });
+    }
+  });
+
+  // --- Instant hover tile inspector from cached .wld grid ---
+  router.get('/servers/:id/world/tile-at', (req, res) => {
+    const server = appStore.servers.get(String(req.params.id));
+    if (!server) return res.status(404).json({ error: 'Server not found.' });
+    const fileParam = req.query.file ? path.basename(String(req.query.file)) : undefined;
+    const wldPath = resolveActiveWld(server.id, fileParam);
+    if (!wldPath) return res.status(404).json({ error: 'No .wld file found.' });
+    try {
+      const info = getTileInfoAt(wldPath, Number(req.query.x || 0), Number(req.query.y || 0));
+      return res.json(info);
     } catch (err: any) {
       return res.status(422).json({ error: err.message });
     }

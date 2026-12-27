@@ -36,6 +36,22 @@ export interface NetworkInfo {
   restartRequired: boolean;
 }
 
+export interface WorldPoi {
+  kind: 'spawn' | 'dungeon' | 'shimmer' | 'temple' | 'island';
+  label: string;
+  x: number;
+  y: number;
+}
+
+export interface WorldBiomeStats {
+  totalSolidTiles: number;
+  corruptPct: number;
+  crimsonPct: number;
+  hallowPct: number;
+  junglePct: number;
+  snowPct: number;
+}
+
 export interface ParsedWorldMeta {
   filePath: string;
   fileName: string;
@@ -68,6 +84,8 @@ export interface ParsedWorldMeta {
   shadowOrbSmashed: boolean;
   bosses: Array<{ name: string; defeated: boolean }>;
   tileCountSampled: number;
+  pois?: WorldPoi[];
+  biomes?: WorldBiomeStats;
 }
 
 export interface WorldFileEntry {
@@ -457,6 +475,13 @@ export interface PlayerEntry {
   tileX: number;
   tileY: number;
   registered: string;
+  hp?: number;
+  maxHp?: number;
+  mp?: number;
+  maxMp?: number;
+  dead?: boolean;
+  hasCoords?: boolean;
+  heldItem?: string;
 }
 
 export interface LogEntry {

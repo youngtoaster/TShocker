@@ -67,6 +67,7 @@ interface ManagedProcess {
   startJob: PowerJobHandle | null;
   stopJob: PowerJobHandle | null;
   portPollTimer: NodeJS.Timeout | null;
+  restPollTimer: NodeJS.Timeout | null;
   sawShutdownOutput: boolean;
 }
 
@@ -330,6 +331,7 @@ class ProcessManager extends EventEmitter {
       startJob,
       stopJob: null,
       portPollTimer: null,
+      restPollTimer: null,
       sawShutdownOutput: false,
     };
 
@@ -344,6 +346,59 @@ class ProcessManager extends EventEmitter {
         server.status = 'running';
         proc.startJob?.done(reason);
         proc.startJob = null;
+        // Start lightweight local REST telemetry poller for TShock live player coordinates
+        if (engine === 'tshock' && server.settings.RestApiEnabled && !proc.restPollTimer) {
+          let restBusy = false;
+          proc.restPollTimer = setInterval(async () => {
+            if (proc.status !== 'running' || restBusy) return;
+            restBusy = true;
+            try {
+              const restPort = Number(server.settings.RestApiPort || 7878);
+              const qs = server.remoteToken ? `?token=${encodeURIComponent(server.remoteToken)}` : '';
+              const ctrl = new AbortController();
+              const t = setTimeout(() => ctrl.abort(), 900);
+              const resp = await fetch(`http://127.0.0.1:${restPort}/v2/players/list${qs}`, { signal: ctrl.signal });
+              clearTimeout(t);
+              if (resp.ok) {
+                const json: any = await resp.json();
+                if (Array.isArray(json.players)) {
+                  const mapped = json.players.map((p: any, idx: number) => {
+                    const posParts = typeof p.position === 'string' ? p.position.split(',').map((n: string) => Number(n.trim())) : [];
+                    const tx = Number.isFinite(posParts[0]) ? Math.round(posParts[0]) : 0;
+                    const ty = Number.isFinite(posParts[1]) ? Math.round(posParts[1]) : 0;
+                    return {
+                      id: typeof p.index === 'number' ? p.index : idx,
+                      name: String(p.nickname || p.name || 'Player'),
+                      ip: String(p.ip || ''),
+                      uuid: '',
+                      group: String(p.group || 'default'),
+                      accountName: String(p.username || p.nickname || ''),
+                      active: true,
+                      state: 10,
+                      team: Number(p.team || 0),
+                      mute: Boolean(p.muted),
+                      tileX: tx,
+                      tileY: ty,
+                      registered: new Date().toISOString(),
+                      hasCoords: tx > 0 && ty > 0,
+                      dead: Boolean(p.dead),
+                      hp: typeof p.health === 'number' ? p.health : undefined,
+                      maxHp: typeof p.maxhealth === 'number' ? p.maxhealth : undefined,
+                      mp: typeof p.mana === 'number' ? p.mana : undefined,
+                      maxMp: typeof p.maxmana === 'number' ? p.maxmana : undefined,
+                    };
+                  });
+                  server.players = mapped;
+                  this.emit('players', { serverId: server.id, players: server.players });
+                }
+              }
+            } catch {
+              // Silent fallback to stdout join/leave tracking when REST is disabled/auth-gated
+            } finally {
+              restBusy = false;
+            }
+          }, 1200);
+        }
         this.emit('status', { serverId: server.id, status: 'running', pid: child.pid, engine });
       }
     };
@@ -375,6 +430,49 @@ class ProcessManager extends EventEmitter {
       for (const rawLine of lines) {
         const line = rawLine.trim();
         if (!line) continue;
+
+        // Intercept real-time telemetry emitted by server-only WorldgenPacketGuard mod (never spams console!)
+        if (line.startsWith('[TSHOCKER_LIVE] ')) {
+          try {
+            const payload = JSON.parse(line.slice('[TSHOCKER_LIVE] '.length));
+            if (Array.isArray(payload.players)) {
+              server.players = payload.players.map((p: any) => ({
+                id: Number(p.id ?? 0),
+                name: String(p.name || 'Player'),
+                ip: '',
+                uuid: '',
+                group: 'default',
+                accountName: String(p.name || ''),
+                active: true,
+                state: 10,
+                team: Number(p.team || 0),
+                mute: false,
+                tileX: Math.round(Number(p.x || 0)),
+                tileY: Math.round(Number(p.y || 0)),
+                registered: new Date().toISOString(),
+                hp: typeof p.hp === 'number' ? p.hp : undefined,
+                maxHp: typeof p.maxHp === 'number' ? p.maxHp : undefined,
+                mp: typeof p.mp === 'number' ? p.mp : undefined,
+                maxMp: typeof p.maxMp === 'number' ? p.maxMp : undefined,
+                dead: Boolean(p.dead),
+                hasCoords: Number(p.x) > 0 && Number(p.y) > 0,
+                heldItem: p.item ? String(p.item) : undefined,
+              }));
+              this.emit('players', { serverId: server.id, players: server.players });
+            }
+            if (payload.world && typeof payload.world === 'object') {
+              const w = payload.world;
+              if (typeof w.time === 'number') server.world.time = Math.round(w.time);
+              if (typeof w.dayTime === 'boolean') server.world.dayTime = w.dayTime;
+              if (typeof w.bloodMoon === 'boolean') server.world.bloodMoon = w.bloodMoon;
+              if (typeof w.eclipse === 'boolean') server.world.eclipse = w.eclipse;
+              if (typeof w.rain === 'boolean') server.world.rain = w.rain;
+              if (typeof w.hardmode === 'boolean') server.world.hardmode = w.hardmode;
+              this.emit('world-live', { serverId: server.id, world: server.world });
+            }
+          } catch {}
+          continue;
+        }
 
         // Track real startup progress from stdout
         if (proc.status === 'starting' && proc.startJob) {
@@ -474,6 +572,10 @@ class ProcessManager extends EventEmitter {
               clearInterval(proc.portPollTimer);
               proc.portPollTimer = null;
             }
+            if (proc.restPollTimer) {
+              clearInterval(proc.restPollTimer);
+              proc.restPollTimer = null;
+            }
             proc.status = 'crashed';
             server.status = 'stopped';
             proc.startJob?.fail(line.slice(0, 140));
@@ -504,6 +606,7 @@ class ProcessManager extends EventEmitter {
               tileX: 0,
               tileY: 0,
               registered: new Date().toISOString(),
+              hasCoords: false,
             });
             this.emit('players', { serverId: server.id, players: server.players });
           }
@@ -563,6 +666,10 @@ class ProcessManager extends EventEmitter {
         clearInterval(proc.portPollTimer);
         proc.portPollTimer = null;
       }
+      if (proc.restPollTimer) {
+        clearInterval(proc.restPollTimer);
+        proc.restPollTimer = null;
+      }
       proc.status = 'crashed';
       this.lastStatus.set(server.id, 'crashed');
       server.status = 'stopped';
@@ -581,6 +688,10 @@ class ProcessManager extends EventEmitter {
       if (proc.portPollTimer) {
         clearInterval(proc.portPollTimer);
         proc.portPollTimer = null;
+      }
+      if (proc.restPollTimer) {
+        clearInterval(proc.restPollTimer);
+        proc.restPollTimer = null;
       }
       const wasStopping = proc.status === 'stopping';
       const wasCrashed = proc.status === 'crashed';
@@ -624,15 +735,20 @@ class ProcessManager extends EventEmitter {
     try {
       const modsDir = path.join(serverDir, 'Mods');
       const enabledPath = path.join(modsDir, 'enabled.json');
-      if (!fs.existsSync(enabledPath)) return;
-      const enabledRaw = JSON.parse(fs.readFileSync(enabledPath, 'utf8'));
-      if (!Array.isArray(enabledRaw)) return;
-      const enabled: string[] = enabledRaw.map(String);
-      const needsGuard = enabled.some((m) => /^(remnants|structurehelper)$/i.test(m));
-      if (!needsGuard) return;
+      fs.mkdirSync(modsDir, { recursive: true });
+      let enabled: string[] = [];
+      if (fs.existsSync(enabledPath)) {
+        try {
+          const enabledRaw = JSON.parse(fs.readFileSync(enabledPath, 'utf8'));
+          if (Array.isArray(enabledRaw)) enabled = enabledRaw.map(String);
+        } catch {}
+      }
 
       const guardTmod = path.join(modsDir, 'WorldgenPacketGuard.tmod');
-      if (!fs.existsSync(guardTmod)) {
+      const guardVerFile = path.join(modsDir, '.worldgen-packet-guard.ver');
+      const GUARD_VERSION = '1.1.0';
+      const installedVer = fs.existsSync(guardVerFile) ? fs.readFileSync(guardVerFile, 'utf8').trim() : '';
+      if (!fs.existsSync(guardTmod) || installedVer !== GUARD_VERSION) {
         const tmpRoot = path.join(serverDir, '.wpg-build');
         const modSrc = path.join(tmpRoot, 'WorldgenPacketGuard');
         fs.mkdirSync(modSrc, { recursive: true });
@@ -641,7 +757,7 @@ class ProcessManager extends EventEmitter {
           [
             'displayName = Worldgen Packet Guard',
             'author = TShocker',
-            'version = 1.0.0',
+            `version = ${GUARD_VERSION}`,
             'side = Server',
             'sortAfter = BulkExtractinator, StructureHelper, Remnants',
           ].join('\n'),
@@ -651,6 +767,7 @@ class ProcessManager extends EventEmitter {
           path.join(modSrc, 'WorldgenPacketGuard.cs'),
           `using System;
 using System.Reflection;
+using System.Text;
 using Terraria;
 using Terraria.ID;
 using Terraria.Localization;
@@ -690,7 +807,7 @@ namespace WorldgenPacketGuard
             if (method != null)
             {
                 MonoModHooks.Add(method, (HookSendData)GuardSendData);
-                Console.WriteLine("[WorldgenPacketGuard] ACTIVE: guarding oversized TileSquare packets when no players are connected.");
+                Console.WriteLine("[WorldgenPacketGuard] ACTIVE v${GUARD_VERSION}: worldgen packet guard + live map telemetry.");
             }
         }
 
@@ -721,17 +838,101 @@ namespace WorldgenPacketGuard
             orig(msgType, remoteClient, ignoreClient, text, number, number2, number3, number4, number5, number6, number7);
         }
     }
+
+    public class TShockerLiveTelemetry : ModSystem
+    {
+        private int _tick = 0;
+        private int _lastPlayerCount = -1;
+        private static readonly FieldInfo PosField = typeof(Entity).GetField("position", BindingFlags.Public | BindingFlags.Instance);
+        private static FieldInfo VecXField = null;
+        private static FieldInfo VecYField = null;
+
+        private static string Esc(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            return s.Replace("\\\\", "\\\\\\\\").Replace("\\"", "\\\\\\"").Replace("\\r", "").Replace("\\n", "");
+        }
+
+        private static void ReadPlayerTile(Player p, out int tx, out int ty)
+        {
+            tx = 0;
+            ty = 0;
+            try
+            {
+                if (PosField == null) return;
+                object pos = PosField.GetValue(p);
+                if (pos == null) return;
+                if (VecXField == null) VecXField = pos.GetType().GetField("X", BindingFlags.Public | BindingFlags.Instance);
+                if (VecYField == null) VecYField = pos.GetType().GetField("Y", BindingFlags.Public | BindingFlags.Instance);
+                float px = VecXField != null ? (float)VecXField.GetValue(pos) : 0f;
+                float py = VecYField != null ? (float)VecYField.GetValue(pos) : 0f;
+                tx = (int)((px + 10f) / 16f);
+                ty = (int)((py + 21f) / 16f);
+            }
+            catch { }
+        }
+
+        public override void PostUpdateEverything()
+        {
+            if (Main.netMode != NetmodeID.Server || WorldGen.generatingWorld) return;
+            _tick++;
+            int activeCount = 0;
+            for (int i = 0; i < Main.maxPlayers; i++)
+            {
+                if (Main.player[i] != null && Main.player[i].active) activeCount++;
+            }
+            if (_tick < 30 && activeCount == _lastPlayerCount) return;
+            _tick = 0;
+            _lastPlayerCount = activeCount;
+
+            var sb = new StringBuilder(256);
+            sb.Append("[TSHOCKER_LIVE] {\\"players\\":[");
+            bool first = true;
+            for (int i = 0; i < Main.maxPlayers; i++)
+            {
+                var p = Main.player[i];
+                if (p == null || !p.active) continue;
+                if (!first) sb.Append(',');
+                first = false;
+                ReadPlayerTile(p, out int tx, out int ty);
+                string held = p.HeldItem != null && !p.HeldItem.IsAir ? Esc(p.HeldItem.Name) : "";
+                sb.Append("{\\"id\\":").Append(i)
+                  .Append(",\\"name\\":\\"").Append(Esc(p.name)).Append("\\"")
+                  .Append(",\\"x\\":").Append(tx)
+                  .Append(",\\"y\\":").Append(ty)
+                  .Append(",\\"hp\\":").Append(p.statLife)
+                  .Append(",\\"maxHp\\":").Append(p.statLifeMax2)
+                  .Append(",\\"mp\\":").Append(p.statMana)
+                  .Append(",\\"maxMp\\":").Append(p.statManaMax2)
+                  .Append(",\\"team\\":").Append(p.team)
+                  .Append(",\\"dead\\":").Append(p.dead ? "true" : "false")
+                  .Append(",\\"item\\":\\"").Append(held).Append("\\"}");
+            }
+            sb.Append("],\\"world\\":{")
+              .Append("\\"time\\":").Append((int)Main.time)
+              .Append(",\\"dayTime\\":").Append(Main.dayTime ? "true" : "false")
+              .Append(",\\"bloodMoon\\":").Append(Main.bloodMoon ? "true" : "false")
+              .Append(",\\"eclipse\\":").Append(Main.eclipse ? "true" : "false")
+              .Append(",\\"rain\\":").Append(Main.raining ? "true" : "false")
+              .Append(",\\"hardmode\\":").Append(Main.hardMode ? "true" : "false")
+              .Append("}}");
+            Console.WriteLine(sb.ToString());
+        }
+    }
 }
 `,
           'ascii'
         );
         const tmlDll = spec.args[0];
         if (tmlDll && fs.existsSync(tmlDll)) {
-          spawnSync(spec.cmd, [tmlDll, '-build', modSrc, '-tmlsavedirectory', serverDir], {
+          const res = spawnSync(spec.cmd, [tmlDll, '-build', modSrc, '-tmlsavedirectory', serverDir], {
             cwd: spec.cwd,
             windowsHide: true,
             timeout: 45000,
           });
+          if (res.status === 0 && fs.existsSync(guardTmod)) {
+            fs.writeFileSync(guardVerFile, GUARD_VERSION, 'utf8');
+          }
         }
         try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch {}
       }
@@ -796,6 +997,10 @@ namespace WorldgenPacketGuard
     if (proc.portPollTimer) {
       clearInterval(proc.portPollTimer);
       proc.portPollTimer = null;
+    }
+    if (proc.restPollTimer) {
+      clearInterval(proc.restPollTimer);
+      proc.restPollTimer = null;
     }
     if (proc.startJob) {
       proc.startJob.fail('Cancelled — stopping server.');
@@ -879,6 +1084,10 @@ namespace WorldgenPacketGuard
             if (proc.portPollTimer) {
               clearInterval(proc.portPollTimer);
               proc.portPollTimer = null;
+            }
+            if (proc.restPollTimer) {
+              clearInterval(proc.restPollTimer);
+              proc.restPollTimer = null;
             }
             const wasStarting = proc.status === 'starting';
             proc.status = 'stopping';

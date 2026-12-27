@@ -285,6 +285,17 @@ export default function App() {
       setLiveConnected(true);
       scheduleRefresh(250);
     });
+    es.addEventListener('world-live', (e) => {
+      setLiveConnected(true);
+      try {
+        const data = JSON.parse((e as MessageEvent).data);
+        if (data?.world && typeof data.world === 'object') {
+          setActiveServer((prev) =>
+            prev && prev.id === selectedId ? { ...prev, world: { ...prev.world, ...data.world } } : prev
+          );
+        }
+      } catch {}
+    });
     es.addEventListener('log', () => {
       setLiveConnected(true);
       scheduleRefresh(1200);
@@ -475,7 +486,7 @@ export default function App() {
               TShocker
             </span>
             <span className="font-mono text-[10px] text-[#586058] dark:text-[#6f7e91]">
-              v{meta?.appVersion || '7.6.3'}
+              v{meta?.appVersion || '7.7.0'}
             </span>
           </div>
         </div>

@@ -87,6 +87,7 @@ export default function WorldView({ server, onRefresh, onNotify }: WorldViewProp
       setMapNonce((n) => n + 1);
     });
     es.addEventListener('players', () => onRefresh());
+    es.addEventListener('world-live', () => onRefresh());
     return () => es.close();
   }, [server.id]);
 
@@ -350,6 +351,8 @@ export default function WorldView({ server, onRefresh, onNotify }: WorldViewProp
       {/* Real Binary World Map Canvas */}
       <WorldMapCanvas
         serverId={server.id}
+        engine={server.engine}
+        serverStatus={server.status}
         world={server.world}
         parsedMeta={parsedMeta}
         selectedFileName={selectedFile}
