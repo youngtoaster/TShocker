@@ -381,7 +381,7 @@ export default function App() {
               TShocker
             </span>
             <span className="font-mono text-[10px] text-[#586058] dark:text-[#6f7e91]">
-              v{meta?.appVersion || '7.0.0'}
+              v{meta?.appVersion || '7.1.0'}
             </span>
           </div>
         </div>
@@ -535,6 +535,16 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {window.tshockerDesktop?.openBrowser && (
+              <button
+                onClick={() => window.tshockerDesktop?.openBrowser?.()}
+                className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#586058] dark:text-[#8b98a9] hover:text-[#151b17] dark:hover:text-white cursor-pointer"
+                title="Open TShocker console in your web browser"
+              >
+                <Globe className="w-3.5 h-3.5" />
+                Browser
+              </button>
+            )}
             {updates?.app.updateAvailable && (
               <button
                 onClick={() => setActiveTab('updates')}

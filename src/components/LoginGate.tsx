@@ -57,14 +57,14 @@ export default function LoginGate({ authStatus, dark, onToggleTheme, onAuthentic
   };
 
   return (
-    <div className="min-h-screen relative flex items-center justify-center p-4 overflow-hidden bg-[#f4f1ea] dark:bg-[#0c1218]">
+    <div className="min-h-screen relative flex items-center justify-center p-4 overflow-hidden bg-[#f3f1ec] dark:bg-[#0d1117]">
       {/* Terraria landscape backdrop */}
       <img
         src={dark ? heroNight : heroDay}
         alt="Terraria inspired landscape"
         className="absolute inset-0 w-full h-full object-cover opacity-85 dark:opacity-75 select-none pointer-events-none"
       />
-      <div className="absolute inset-0 bg-gradient-to-t from-[#1c241d]/80 via-[#1c241d]/40 to-[#1c241d]/25 dark:from-[#080d12]/90 dark:via-[#0c1218]/55 dark:to-[#0c1218]/35" />
+      <div className="absolute inset-0 bg-gradient-to-t from-[#151b17]/80 via-[#151b17]/40 to-[#151b17]/25 dark:from-[#080d12]/90 dark:via-[#0d1117]/55 dark:to-[#0d1117]/35" />
 
       {/* Theme switch */}
       <button
@@ -76,8 +76,8 @@ export default function LoginGate({ authStatus, dark, onToggleTheme, onAuthentic
       </button>
 
       {/* Main forged sanctuary card */}
-      <div className="relative z-10 w-full max-w-md rounded-2xl border border-[#d5cebd]/90 dark:border-[#32465c] bg-[#fffdf8]/95 dark:bg-[#131c26]/92 backdrop-blur-md shadow-2xl overflow-hidden terraria-panel">
-        <div className="px-7 pt-7 pb-5 border-b border-[#d5cebd]/80 dark:border-[#253344]">
+      <div className="relative z-10 w-full max-w-md rounded-2xl border border-[#d6d0c4]/90 dark:border-[#32465c] bg-[#fbfaf7]/95 dark:bg-[#131922]/92 backdrop-blur-md shadow-2xl overflow-hidden terraria-panel">
+        <div className="px-7 pt-7 pb-5 border-b border-[#d6d0c4]/80 dark:border-white/10">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-emerald-700 dark:bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center shrink-0">
               {isSetup ? (
@@ -87,10 +87,10 @@ export default function LoginGate({ authStatus, dark, onToggleTheme, onAuthentic
               )}
             </div>
             <div>
-              <h1 className="font-display text-2xl font-bold tracking-tight text-[#1c241d] dark:text-[#e6edf3]">
+              <h1 className="font-display text-2xl font-semibold tracking-tight text-[#151b17] dark:text-[#e8edf3]">
                 TShocker Studio
               </h1>
-              <p className="text-xs text-[#586153] dark:text-[#8ea0b5]">
+              <p className="text-xs text-[#586058] dark:text-[#8b98a9]">
                 {isSetup
                   ? 'First-run setup — claim your Studio Owner account'
                   : isPasscodeOnly
@@ -110,7 +110,7 @@ export default function LoginGate({ authStatus, dark, onToggleTheme, onAuthentic
 
           {!isPasscodeOnly && (
             <label className="block">
-              <span className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">
+              <span className="text-xs font-medium text-[#586058] dark:text-[#8b98a9]">
                 {isSetup ? 'Owner username' : 'Username'}
               </span>
               <input
@@ -120,13 +120,13 @@ export default function LoginGate({ authStatus, dark, onToggleTheme, onAuthentic
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 placeholder="owner"
-                className="mt-1.5 w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3] focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                className="mt-1.5 w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3] focus:outline-none focus:ring-2 focus:ring-emerald-500"
               />
             </label>
           )}
 
           <label className="block">
-            <span className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">
+            <span className="text-xs font-medium text-[#586058] dark:text-[#8b98a9]">
               {isPasscodeOnly ? 'Studio passcode' : 'Password'}
             </span>
             <input
@@ -136,13 +136,13 @@ export default function LoginGate({ authStatus, dark, onToggleTheme, onAuthentic
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder={isSetup ? 'Min 6 characters' : 'Enter password'}
-              className="mt-1.5 w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3] focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              className="mt-1.5 w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3] focus:outline-none focus:ring-2 focus:ring-emerald-500"
             />
           </label>
 
           {isSetup && (
             <label className="block">
-              <span className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">Confirm password</span>
+              <span className="text-xs font-medium text-[#586058] dark:text-[#8b98a9]">Confirm password</span>
               <input
                 type="password"
                 required
@@ -150,7 +150,7 @@ export default function LoginGate({ authStatus, dark, onToggleTheme, onAuthentic
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder="Repeat password"
-                className="mt-1.5 w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3] focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                className="mt-1.5 w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3] focus:outline-none focus:ring-2 focus:ring-emerald-500"
               />
             </label>
           )}
@@ -170,7 +170,7 @@ export default function LoginGate({ authStatus, dark, onToggleTheme, onAuthentic
             {busy ? 'Unlocking...' : isSetup ? 'Claim Owner & Enter Studio' : 'Enter Studio'}
           </button>
 
-          <p className="text-center text-[11px] text-[#586153] dark:text-[#8ea0b5]">
+          <p className="text-center text-[11px] text-[#586058] dark:text-[#8b98a9]">
             Session stays in browser memory only and clears on refresh or sign-out.
           </p>
         </form>

@@ -188,18 +188,18 @@ export default function ConfigView({ server, onRefresh, onNotify }: ConfigViewPr
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 pb-6 border-b border-[#d5cebd] dark:border-[#253344]">
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 pb-6 border-b border-[#d6d0c4] dark:border-white/10">
         <div>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-[#1c241d] dark:text-[#e6edf3]">
+          <h1 className="font-display text-2xl font-semibold tracking-tight text-[#151b17] dark:text-[#e8edf3]">
             Configuration &amp; Files
           </h1>
-          <p className="mt-1 text-sm text-[#586153] dark:text-[#8ea0b5]">
+          <p className="mt-1 text-sm text-[#586058] dark:text-[#8b98a9]">
             Edit or import existing <code className="font-mono">config.json</code>, <code className="font-mono">sscconfig.json</code>, <code className="font-mono">motd.txt</code>, and <code className="font-mono">rules.txt</code>.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 p-1 rounded-lg bg-[#ebe6da] dark:bg-[#0c1218] border border-[#d5cebd] dark:border-[#253344]">
+          <div className="flex items-center gap-1 p-1 rounded-lg bg-[#eae6dd] dark:bg-[#0d1117] border border-[#d6d0c4] dark:border-white/10">
             {[
               { id: 'config', label: 'config.json' },
               { id: 'ssc', label: 'sscconfig.json' },
@@ -212,7 +212,7 @@ export default function ConfigView({ server, onRefresh, onNotify }: ConfigViewPr
                 className={`px-3 py-1.5 text-xs font-mono rounded-md cursor-pointer whitespace-nowrap transition-colors ${
                   subTab === t.id
                     ? 'bg-emerald-700 text-white dark:bg-emerald-600'
-                    : 'text-[#586153] dark:text-[#8ea0b5]'
+                    : 'text-[#586058] dark:text-[#8b98a9]'
                 }`}
               >
                 {t.label}
@@ -228,7 +228,7 @@ export default function ConfigView({ server, onRefresh, onNotify }: ConfigViewPr
           </button>
           <button
             onClick={handleDownloadCurrent}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#fffdf8] dark:bg-[#131c26] text-[#1c241d] dark:text-[#e6edf3] hover:bg-[#ebe6da] dark:hover:bg-[#1a2634] cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7] dark:bg-[#131922] text-[#151b17] dark:text-[#e8edf3] hover:bg-[#eae6dd] dark:hover:bg-white/5 cursor-pointer whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5" />
             Download
@@ -247,15 +247,15 @@ export default function ConfigView({ server, onRefresh, onNotify }: ConfigViewPr
       {subTab === 'config' && (
         <div className="space-y-6">
           {CONFIG_SECTIONS.map((sec) => (
-            <section key={sec.title} className="border border-[#d5cebd] dark:border-[#253344] rounded-xl bg-[#fffdf8] dark:bg-[#131c26] p-5 space-y-4 terraria-panel">
-              <h2 className="text-sm font-semibold text-[#1c241d] dark:text-[#e6edf3]">{sec.title}</h2>
+            <section key={sec.title} className="border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] p-5 space-y-4 terraria-panel">
+              <h2 className="text-sm font-semibold text-[#151b17] dark:text-[#e8edf3]">{sec.title}</h2>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                 {sec.fields.map((f) => {
                   const val = settings[f.key];
                   if (f.type === 'bool') {
                     return (
-                      <label key={f.key} className="flex items-center justify-between px-3 py-2.5 rounded-lg border border-[#d5cebd] dark:border-[#253344] cursor-pointer">
-                        <span className="font-mono text-xs text-[#1c241d] dark:text-[#d5e0ec]">{f.label}</span>
+                      <label key={f.key} className="flex items-center justify-between px-3 py-2.5 rounded-lg border border-[#d6d0c4] dark:border-white/10 cursor-pointer">
+                        <span className="font-mono text-xs text-[#151b17] dark:text-[#d5e0ec]">{f.label}</span>
                         <input
                           type="checkbox"
                           checked={Boolean(val)}
@@ -263,7 +263,7 @@ export default function ConfigView({ server, onRefresh, onNotify }: ConfigViewPr
                             setIsDirty(true);
                             setSettings((prev) => ({ ...prev, [f.key]: e.target.checked }));
                           }}
-                          className="rounded border-[#d5cebd] text-emerald-600 focus:ring-emerald-500"
+                          className="rounded border-[#d6d0c4] text-emerald-600 focus:ring-emerald-500"
                         />
                       </label>
                     );
@@ -271,14 +271,14 @@ export default function ConfigView({ server, onRefresh, onNotify }: ConfigViewPr
                   if (f.type === 'select') {
                     return (
                       <label key={f.key} className="block">
-                        <span className="font-mono text-xs text-[#586153] dark:text-[#8ea0b5]">{f.label}</span>
+                        <span className="font-mono text-xs text-[#586058] dark:text-[#8b98a9]">{f.label}</span>
                         <select
                           value={String(val ?? '')}
                           onChange={(e) => {
                             setIsDirty(true);
                             setSettings((prev) => ({ ...prev, [f.key]: e.target.value }));
                           }}
-                          className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                          className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
                         >
                           {f.options?.map((o) => (
                             <option key={o} value={o}>{o}</option>
@@ -289,7 +289,7 @@ export default function ConfigView({ server, onRefresh, onNotify }: ConfigViewPr
                   }
                   return (
                     <label key={f.key} className="block">
-                      <span className="font-mono text-xs text-[#586153] dark:text-[#8ea0b5]">{f.label}</span>
+                      <span className="font-mono text-xs text-[#586058] dark:text-[#8b98a9]">{f.label}</span>
                       <input
                         type={f.type === 'number' ? 'number' : 'text'}
                         value={val ?? ''}
@@ -300,7 +300,7 @@ export default function ConfigView({ server, onRefresh, onNotify }: ConfigViewPr
                             [f.key]: f.type === 'number' ? Number(e.target.value) : e.target.value,
                           }));
                         }}
-                        className="mt-1 w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                        className="mt-1 w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
                       />
                     </label>
                   );
@@ -312,13 +312,13 @@ export default function ConfigView({ server, onRefresh, onNotify }: ConfigViewPr
       )}
 
       {subTab === 'ssc' && (
-        <section className="border border-[#d5cebd] dark:border-[#253344] rounded-xl bg-[#fffdf8] dark:bg-[#131c26] p-5 space-y-4 terraria-panel">
-          <h2 className="text-sm font-semibold text-[#1c241d] dark:text-[#e6edf3]">
+        <section className="border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] p-5 space-y-4 terraria-panel">
+          <h2 className="text-sm font-semibold text-[#151b17] dark:text-[#e8edf3]">
             Server-side characters (sscconfig.json)
           </h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            <label className="flex items-center justify-between px-3 py-2.5 rounded-lg border border-[#d5cebd] dark:border-[#253344] cursor-pointer">
-              <span className="font-mono text-xs text-[#1c241d] dark:text-[#d5e0ec]">Enabled</span>
+            <label className="flex items-center justify-between px-3 py-2.5 rounded-lg border border-[#d6d0c4] dark:border-white/10 cursor-pointer">
+              <span className="font-mono text-xs text-[#151b17] dark:text-[#d5e0ec]">Enabled</span>
               <input
                 type="checkbox"
                 checked={Boolean(ssc.Enabled)}
@@ -326,8 +326,8 @@ export default function ConfigView({ server, onRefresh, onNotify }: ConfigViewPr
                 className="rounded text-emerald-600 focus:ring-emerald-500"
               />
             </label>
-            <label className="flex items-center justify-between px-3 py-2.5 rounded-lg border border-[#d5cebd] dark:border-[#253344] cursor-pointer">
-              <span className="font-mono text-xs text-[#1c241d] dark:text-[#d5e0ec]">WarnPlayersAboutBypassPermission</span>
+            <label className="flex items-center justify-between px-3 py-2.5 rounded-lg border border-[#d6d0c4] dark:border-white/10 cursor-pointer">
+              <span className="font-mono text-xs text-[#151b17] dark:text-[#d5e0ec]">WarnPlayersAboutBypassPermission</span>
               <input
                 type="checkbox"
                 checked={Boolean(ssc.WarnPlayersAboutBypassPermission)}
@@ -335,8 +335,8 @@ export default function ConfigView({ server, onRefresh, onNotify }: ConfigViewPr
                 className="rounded text-emerald-600 focus:ring-emerald-500"
               />
             </label>
-            <label className="flex items-center justify-between px-3 py-2.5 rounded-lg border border-[#d5cebd] dark:border-[#253344] cursor-pointer">
-              <span className="font-mono text-xs text-[#1c241d] dark:text-[#d5e0ec]">KeepPlayerAppearance</span>
+            <label className="flex items-center justify-between px-3 py-2.5 rounded-lg border border-[#d6d0c4] dark:border-white/10 cursor-pointer">
+              <span className="font-mono text-xs text-[#151b17] dark:text-[#d5e0ec]">KeepPlayerAppearance</span>
               <input
                 type="checkbox"
                 checked={Boolean(ssc.KeepPlayerAppearance)}
@@ -345,39 +345,39 @@ export default function ConfigView({ server, onRefresh, onNotify }: ConfigViewPr
               />
             </label>
             <label className="block">
-              <span className="font-mono text-xs text-[#586153] dark:text-[#8ea0b5]">ServerSideCharacterSave (min)</span>
+              <span className="font-mono text-xs text-[#586058] dark:text-[#8b98a9]">ServerSideCharacterSave (min)</span>
               <input
                 type="number"
                 value={ssc.ServerSideCharacterSave ?? 5}
                 onChange={(e) => { setIsDirty(true); setSsc((prev) => ({ ...prev, ServerSideCharacterSave: Number(e.target.value) })); }}
-                className="mt-1 w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                className="mt-1 w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
               />
             </label>
             <label className="block">
-              <span className="font-mono text-xs text-[#586153] dark:text-[#8ea0b5]">LogonDiscardThreshold (ms)</span>
+              <span className="font-mono text-xs text-[#586058] dark:text-[#8b98a9]">LogonDiscardThreshold (ms)</span>
               <input
                 type="number"
                 value={ssc.LogonDiscardThreshold ?? 250}
                 onChange={(e) => { setIsDirty(true); setSsc((prev) => ({ ...prev, LogonDiscardThreshold: Number(e.target.value) })); }}
-                className="mt-1 w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                className="mt-1 w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
               />
             </label>
             <label className="block">
-              <span className="font-mono text-xs text-[#586153] dark:text-[#8ea0b5]">StartingHealth</span>
+              <span className="font-mono text-xs text-[#586058] dark:text-[#8b98a9]">StartingHealth</span>
               <input
                 type="number"
                 value={ssc.StartingHealth ?? 100}
                 onChange={(e) => { setIsDirty(true); setSsc((prev) => ({ ...prev, StartingHealth: Number(e.target.value) })); }}
-                className="mt-1 w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                className="mt-1 w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
               />
             </label>
             <label className="block">
-              <span className="font-mono text-xs text-[#586153] dark:text-[#8ea0b5]">StartingMana</span>
+              <span className="font-mono text-xs text-[#586058] dark:text-[#8b98a9]">StartingMana</span>
               <input
                 type="number"
                 value={ssc.StartingMana ?? 20}
                 onChange={(e) => { setIsDirty(true); setSsc((prev) => ({ ...prev, StartingMana: Number(e.target.value) })); }}
-                className="mt-1 w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                className="mt-1 w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
               />
             </label>
           </div>
@@ -386,19 +386,19 @@ export default function ConfigView({ server, onRefresh, onNotify }: ConfigViewPr
 
       {subTab === 'motd' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <section className="border border-[#d5cebd] dark:border-[#253344] rounded-xl bg-[#fffdf8] dark:bg-[#131c26] p-5 space-y-3 terraria-panel">
-            <h2 className="text-sm font-semibold text-[#1c241d] dark:text-[#e6edf3]">Edit motd.txt</h2>
-            <p className="text-xs text-[#586153] dark:text-[#8ea0b5]">
+          <section className="border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] p-5 space-y-3 terraria-panel">
+            <h2 className="text-sm font-semibold text-[#151b17] dark:text-[#e8edf3]">Edit motd.txt</h2>
+            <p className="text-xs text-[#586058] dark:text-[#8b98a9]">
               Supports Terraria color tags like <code className="font-mono">[c/7ddff8:text]</code> and variables <code className="font-mono">%map%</code>, <code className="font-mono">%onlineplayers%</code>, <code className="font-mono">%serverslots%</code>, <code className="font-mono">%specifier%</code>.
             </p>
             <textarea
               value={motdText}
               onChange={(e) => { setIsDirty(true); setMotdText(e.target.value); }}
               rows={8}
-              className="w-full p-3 text-xs font-mono leading-relaxed rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+              className="w-full p-3 text-xs font-mono leading-relaxed rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
             />
           </section>
-          <section className="border border-[#253344] rounded-xl bg-[#0c1218] p-5 space-y-3">
+          <section className="border border-white/10 rounded-xl bg-[#0d1117] p-5 space-y-3">
             <h2 className="text-sm font-semibold text-emerald-300">In-game chat preview</h2>
             <div className="space-y-1.5 text-sm leading-relaxed text-slate-100">
               {motdText.split('\n').map((line, i) => (
@@ -416,13 +416,13 @@ export default function ConfigView({ server, onRefresh, onNotify }: ConfigViewPr
       )}
 
       {subTab === 'rules' && (
-        <section className="border border-[#d5cebd] dark:border-[#253344] rounded-xl bg-[#fffdf8] dark:bg-[#131c26] p-5 space-y-3 terraria-panel">
-          <h2 className="text-sm font-semibold text-[#1c241d] dark:text-[#e6edf3]">Edit rules.txt</h2>
+        <section className="border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] p-5 space-y-3 terraria-panel">
+          <h2 className="text-sm font-semibold text-[#151b17] dark:text-[#e8edf3]">Edit rules.txt</h2>
           <textarea
             value={rulesText}
             onChange={(e) => { setIsDirty(true); setRulesText(e.target.value); }}
             rows={10}
-            className="w-full p-3 text-sm font-mono leading-relaxed rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+            className="w-full p-3 text-sm font-mono leading-relaxed rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
           />
         </section>
       )}
@@ -430,23 +430,23 @@ export default function ConfigView({ server, onRefresh, onNotify }: ConfigViewPr
       {/* Import Modal */}
       {showImport && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-xs">
-          <div className="w-full max-w-xl rounded-xl border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#fffdf8] dark:bg-[#131c26] overflow-hidden shadow-2xl">
-            <div className="px-6 py-4 border-b border-[#d5cebd] dark:border-[#253344] flex items-center justify-between">
-              <h2 className="font-display text-lg font-bold text-[#1c241d] dark:text-[#e6edf3]">
+          <div className="w-full max-w-xl rounded-xl border border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7] dark:bg-[#131922] overflow-hidden shadow-2xl">
+            <div className="px-6 py-4 border-b border-[#d6d0c4] dark:border-white/10 flex items-center justify-between">
+              <h2 className="font-display text-lg font-semibold text-[#151b17] dark:text-[#e8edf3]">
                 Import existing TShock file
               </h2>
-              <button onClick={() => setShowImport(false)} className="text-[#586153] hover:text-[#1c241d] dark:hover:text-[#e6edf3] cursor-pointer">
+              <button onClick={() => setShowImport(false)} className="text-[#586058] hover:text-[#151b17] dark:hover:text-[#e8edf3] cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
             </div>
             <form onSubmit={handleImportSubmit} className="p-6 space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="block">
-                  <span className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">File type</span>
+                  <span className="text-xs font-medium text-[#586058] dark:text-[#8b98a9]">File type</span>
                   <select
                     value={importType}
                     onChange={(e) => setImportType(e.target.value as any)}
-                    className="mt-1 w-full px-3 py-2 text-sm font-mono rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                    className="mt-1 w-full px-3 py-2 text-sm font-mono rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
                   >
                     <option value="config.json">config.json</option>
                     <option value="sscconfig.json">sscconfig.json</option>
@@ -461,7 +461,7 @@ export default function ConfigView({ server, onRefresh, onNotify }: ConfigViewPr
                   <button
                     type="button"
                     onClick={() => fileRef.current?.click()}
-                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] text-[#1c241d] dark:text-[#e6edf3] hover:bg-[#ebe6da] dark:hover:bg-[#1a2634] cursor-pointer"
+                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium rounded-lg border border-[#d6d0c4] dark:border-white/10 text-[#151b17] dark:text-[#e8edf3] hover:bg-[#eae6dd] dark:hover:bg-white/5 cursor-pointer"
                   >
                     <Upload className="w-4 h-4" />
                     Choose File from Disk
@@ -470,13 +470,13 @@ export default function ConfigView({ server, onRefresh, onNotify }: ConfigViewPr
               </div>
 
               <label className="block">
-                <span className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">Or paste file contents</span>
+                <span className="text-xs font-medium text-[#586058] dark:text-[#8b98a9]">Or paste file contents</span>
                 <textarea
                   value={importText}
                   onChange={(e) => setImportText(e.target.value)}
                   rows={10}
                   placeholder={`Paste contents of ${importType} here...`}
-                  className="mt-1 w-full p-3 text-xs font-mono rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                  className="mt-1 w-full p-3 text-xs font-mono rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
                 />
               </label>
 
@@ -484,7 +484,7 @@ export default function ConfigView({ server, onRefresh, onNotify }: ConfigViewPr
                 <button
                   type="button"
                   onClick={() => setShowImport(false)}
-                  className="px-4 py-2 text-sm font-medium rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] text-[#1c241d] dark:text-[#e6edf3] cursor-pointer"
+                  className="px-4 py-2 text-sm font-medium rounded-lg border border-[#d6d0c4] dark:border-white/10 text-[#151b17] dark:text-[#e8edf3] cursor-pointer"
                 >
                   Cancel
                 </button>

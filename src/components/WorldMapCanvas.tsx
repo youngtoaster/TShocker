@@ -1,10 +1,24 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { MapPin, Shield, MousePointer2 } from 'lucide-react';
-import type { PlayerEntry, RegionEntry, WarpEntry, WorldState } from '../types';
+import {
+  MapPin,
+  Shield,
+  MousePointer2,
+  ZoomIn,
+  ZoomOut,
+  RotateCcw,
+  RefreshCw,
+  Upload,
+  Compass,
+  Skull,
+  Home,
+} from 'lucide-react';
+import type { ParsedWorldMeta, PlayerEntry, RegionEntry, WarpEntry, WorldState } from '../types';
 
 interface WorldMapCanvasProps {
+  serverId: string;
   world: WorldState;
-  evil: 'random' | 'corrupt' | 'crimson';
+  parsedMeta: ParsedWorldMeta | null;
+  selectedFileName?: string;
   regions: RegionEntry[];
   warps: WarpEntry[];
   players: PlayerEntry[];
@@ -12,13 +26,18 @@ interface WorldMapCanvasProps {
   onModeChange: (m: 'inspect' | 'draw-region' | 'place-warp') => void;
   onSelectRegionBounds: (b: { x1: number; y1: number; x2: number; y2: number }) => void;
   onSelectWarpPoint: (pt: { x: number; y: number }) => void;
+  onImportWorld?: () => void;
   onClickRegion?: (r: RegionEntry) => void;
   onClickWarp?: (w: WarpEntry) => void;
+  mapRefreshNonce?: number;
+  onForceRefreshMap?: () => void;
 }
 
 export default function WorldMapCanvas({
+  serverId,
   world,
-  evil,
+  parsedMeta,
+  selectedFileName,
   regions,
   warps,
   players,
@@ -26,323 +45,115 @@ export default function WorldMapCanvas({
   onModeChange,
   onSelectRegionBounds,
   onSelectWarpPoint,
+  onImportWorld,
   onClickRegion,
   onClickWarp,
+  mapRefreshNonce = 0,
+  onForceRefreshMap,
 }: WorldMapCanvasProps) {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [cursorTile, setCursorTile] = useState<{ x: number; y: number } | null>(null);
   const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(null);
   const [dragEnd, setDragEnd] = useState<{ x: number; y: number } | null>(null);
   const [hoveredLabel, setHoveredLabel] = useState<string | null>(null);
 
-  const width = 920;
-  const height = 310;
+  const [zoom, setZoom] = useState(1);
+  const [showWarps, setShowWarps] = useState(true);
+  const [showRegions, setShowRegions] = useState(true);
+  const [showPlayers, setShowPlayers] = useState(true);
+  const [showLandmarks, setShowLandmarks] = useState(true);
+  const [imgLoaded, setImgLoaded] = useState(false);
+  const [imgError, setImgError] = useState(false);
 
-  const toCanvas = (tx: number, ty: number) => ({
-    cx: Math.max(0, Math.min(width, (tx / world.maxTilesX) * width)),
-    cy: Math.max(0, Math.min(height, (ty / world.maxTilesY) * height)),
-  });
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const maxX = parsedMeta?.maxTilesX || world.maxTilesX || 8400;
+  const maxY = parsedMeta?.maxTilesY || world.maxTilesY || 2400;
+  const surfY = parsedMeta?.worldSurface || maxY * 0.28;
+  const rockY = parsedMeta?.rockLayer || maxY * 0.42;
 
-  const toTile = (evt: React.MouseEvent<HTMLCanvasElement>) => {
-    const rect = evt.currentTarget.getBoundingClientRect();
-    const rx = (evt.clientX - rect.left) / rect.width;
-    const ry = (evt.clientY - rect.top) / rect.height;
-    return {
-      x: Math.max(0, Math.min(world.maxTilesX, Math.round(rx * world.maxTilesX))),
-      y: Math.max(0, Math.min(world.maxTilesY, Math.round(ry * world.maxTilesY))),
-    };
-  };
+  const baseW = 960;
+  const aspect = Math.max(0.24, Math.min(0.45, maxY / Math.max(1, maxX)));
+  const baseH = Math.round(baseW * aspect);
 
-  const getLayerName = (ty: number) => {
-    const frac = ty / world.maxTilesY;
-    if (frac < 0.14) return 'Space / Floating Islands';
-    if (frac < 0.30) return 'Surface';
-    if (frac < 0.50) return 'Underground';
-    if (frac < 0.84) return 'Cavern';
-    return 'Underworld';
-  };
+  const mapUrl = parsedMeta
+    ? `/api/servers/${serverId}/world/map-image?w=1120&h=${Math.round(1120 * aspect)}${
+        selectedFileName ? `&file=${encodeURIComponent(selectedFileName)}` : ''
+      }&v=${mapRefreshNonce}-${parsedMeta.modifiedAt}`
+    : '';
 
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    setImgLoaded(false);
+    setImgError(false);
+  }, [mapUrl]);
 
-    const surfaceY = height * 0.28;
-    const undergroundY = height * 0.42;
-    const cavernY = height * 0.62;
-    const hellY = height * 0.86;
+  const toPctX = (tx: number) => Math.max(0, Math.min(100, (tx / maxX) * 100));
+  const toPctY = (ty: number) => Math.max(0, Math.min(100, (ty / maxY) * 100));
 
-    // Sky gradient reactive to world events
-    const sky = ctx.createLinearGradient(0, 0, 0, surfaceY + 12);
-    if (world.bloodMoon) {
-      sky.addColorStop(0, '#2a0811');
-      sky.addColorStop(1, '#7f1d2e');
-    } else if (world.eclipse) {
-      sky.addColorStop(0, '#120d0a');
-      sky.addColorStop(1, '#5a3a18');
-    } else if (!world.dayTime) {
-      sky.addColorStop(0, '#070b18');
-      sky.addColorStop(1, '#1a2744');
-    } else if (world.rain) {
-      sky.addColorStop(0, '#2b4257');
-      sky.addColorStop(1, '#5e7e99');
-    } else {
-      sky.addColorStop(0, '#0f3959');
-      sky.addColorStop(1, '#3b9cc2');
-    }
-    ctx.fillStyle = sky;
-    ctx.fillRect(0, 0, width, surfaceY + 6);
-
-    // Stars at night / eclipse
-    if (!world.dayTime || world.eclipse) {
-      ctx.fillStyle = 'rgba(255,255,255,0.65)';
-      for (let i = 0; i < 42; i++) {
-        const sx = (i * 197 + 31) % width;
-        const sy = (i * 73 + 11) % Math.max(10, surfaceY - 12);
-        ctx.fillRect(sx, sy, i % 5 === 0 ? 2 : 1, i % 5 === 0 ? 2 : 1);
-      }
-    }
-
-    // Moon / Sun
-    ctx.beginPath();
-    ctx.arc(width * 0.78, height * 0.09, world.eclipse ? 13 : 11, 0, Math.PI * 2);
-    ctx.fillStyle = world.bloodMoon ? '#fb7185' : world.eclipse ? '#111111' : world.dayTime ? '#fde047' : '#e2e8f0';
-    ctx.fill();
-    if (world.eclipse) {
-      ctx.strokeStyle = '#fbbf24';
-      ctx.lineWidth = 2.5;
-      ctx.stroke();
-    }
-
-    // Floating islands
-    const islands = [
-      { x: 0.22, y: 0.12, w: 48 },
-      { x: 0.62, y: 0.14, w: 58 },
-      { x: 0.84, y: 0.11, w: 38 },
-    ];
-    for (const isl of islands) {
-      const ix = width * isl.x;
-      const iy = height * isl.y;
-      ctx.fillStyle = '#5c4033';
-      ctx.fillRect(ix - isl.w / 2, iy, isl.w, 8);
-      ctx.fillRect(ix - isl.w / 3, iy + 8, (isl.w * 2) / 3, 5);
-      ctx.fillStyle = '#22c55e';
-      ctx.fillRect(ix - isl.w / 2, iy - 3, isl.w, 4);
-      ctx.fillStyle = '#bae6fd';
-      ctx.fillRect(ix - 6, iy - 1, 12, 3);
-    }
-
-    // Surface biome bands
-    const drawBiomeBand = (startFrac: number, endFrac: number, grassColor: string, dirtColor: string) => {
-      const x1 = width * startFrac;
-      const w = width * (endFrac - startFrac);
-      ctx.fillStyle = dirtColor;
-      ctx.fillRect(x1, surfaceY, w, undergroundY - surfaceY);
-      ctx.fillStyle = grassColor;
-      ctx.fillRect(x1, surfaceY - 4, w, 6);
+  const eventToTile = (evt: React.MouseEvent<HTMLDivElement>) => {
+    const rect = evt.currentTarget.getBoundingClientRect();
+    const rx = Math.max(0, Math.min(1, (evt.clientX - rect.left) / rect.width));
+    const ry = Math.max(0, Math.min(1, (evt.clientY - rect.top) / rect.height));
+    return {
+      x: Math.round(rx * maxX),
+      y: Math.round(ry * maxY),
     };
+  };
 
-    // Ocean left & right
-    ctx.fillStyle = '#0284c7';
-    ctx.fillRect(0, surfaceY - 2, width * 0.055, 22);
-    ctx.fillRect(width * 0.945, surfaceY - 2, width * 0.055, 22);
-    // Sand beaches
-    drawBiomeBand(0.055, 0.09, '#e9d27c', '#c7ab56');
-    drawBiomeBand(0.91, 0.945, '#e9d27c', '#c7ab56');
-    // Dungeon (left)
-    drawBiomeBand(0.09, 0.17, '#475569', '#334155');
-    // Snow (left-mid)
-    drawBiomeBand(0.17, 0.29, '#e2e8f0', '#94a3b8');
-    // Evil biome (corrupt/crimson)
-    const evilGrass = evil === 'crimson' ? '#dc2626' : '#9333ea';
-    const evilDirt = evil === 'crimson' ? '#7f1d1d' : '#581c87';
-    drawBiomeBand(0.29, 0.40, evilGrass, evilDirt);
-    // Forest (center spawn)
-    drawBiomeBand(0.40, 0.62, '#22c55e', '#78502e');
-    // Desert
-    drawBiomeBand(0.62, 0.74, '#eab308', '#a16207');
-    // Jungle (right)
-    drawBiomeBand(0.74, 0.91, '#65a30d', '#5c4d2e');
+  const describeLocation = (tx: number, ty: number) => {
+    const depthFeet = Math.round((ty - surfY) * 2);
+    const layer =
+      ty < surfY * 0.45
+        ? 'Space'
+        : ty < surfY
+        ? 'Surface'
+        : ty < rockY
+        ? 'Underground'
+        : ty < maxY * 0.86
+        ? 'Cavern'
+        : 'Underworld';
+    const distCenter = Math.round((tx - maxX / 2) * 2);
+    const side = Math.abs(distCenter) < 60 ? 'Center' : distCenter < 0 ? `${Math.abs(distCenter)}′ West` : `${distCenter}′ East`;
+    const elev = depthFeet <= 0 ? `${Math.abs(depthFeet)}′ Above` : `${depthFeet}′ Below`;
+    return `${side} · ${elev} · ${layer}`;
+  };
 
-    // Underground dirt/stone layer
-    const ugGrad = ctx.createLinearGradient(0, undergroundY, 0, cavernY);
-    ugGrad.addColorStop(0, '#5a3f28');
-    ugGrad.addColorStop(1, '#474c54');
-    ctx.fillStyle = ugGrad;
-    ctx.fillRect(0, undergroundY, width, cavernY - undergroundY);
-
-    // Cavern layer
-    const cavGrad = ctx.createLinearGradient(0, cavernY, 0, hellY);
-    cavGrad.addColorStop(0, '#373e48');
-    cavGrad.addColorStop(1, '#1e2229');
-    ctx.fillStyle = cavGrad;
-    ctx.fillRect(0, cavernY, width, hellY - cavernY);
-
-    // Subtle glowing mushroom pocket in cavern
-    ctx.fillStyle = 'rgba(56, 189, 248, 0.35)';
-    ctx.fillRect(width * 0.64, cavernY + 26, 62, 16);
-    ctx.fillStyle = 'rgba(34, 211, 238, 0.75)';
-    ctx.fillRect(width * 0.66, cavernY + 23, 6, 4);
-    ctx.fillRect(width * 0.68, cavernY + 24, 5, 3);
-
-    // Jungle underground tint
-    ctx.fillStyle = 'rgba(101, 163, 13, 0.28)';
-    ctx.fillRect(width * 0.74, undergroundY, width * 0.17, hellY - undergroundY);
-
-    // Underworld / Hell layer
-    const hellGrad = ctx.createLinearGradient(0, hellY, 0, height);
-    hellGrad.addColorStop(0, '#2a1215');
-    hellGrad.addColorStop(0.65, '#4c1414');
-    hellGrad.addColorStop(1, '#b45309');
-    ctx.fillStyle = hellGrad;
-    ctx.fillRect(0, hellY, width, height - hellY);
-
-    // Lava pool accents
-    ctx.fillStyle = '#f97316';
-    for (let x = 20; x < width - 20; x += 110) {
-      ctx.fillRect(x, height - 10, 56, 6);
+  const handleMouseMove = (evt: React.MouseEvent<HTMLDivElement>) => {
+    const tile = eventToTile(evt);
+    setCursorTile(tile);
+    if (dragStart && mode === 'draw-region') {
+      setDragEnd(tile);
     }
-
-    // Subtle coordinate grid lines
-    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
-    ctx.lineWidth = 1;
-    for (let i = 1; i < 8; i++) {
-      const gx = (width / 8) * i;
-      ctx.beginPath();
-      ctx.moveTo(gx, 0);
-      ctx.lineTo(gx, height);
-      ctx.stroke();
-    }
-    [surfaceY, undergroundY, cavernY, hellY].forEach((ly) => {
-      ctx.beginPath();
-      ctx.moveTo(0, ly);
-      ctx.lineTo(width, ly);
-      ctx.stroke();
-    });
-
-    // Spawn crosshair
-    const spawn = toCanvas(world.maxTilesX / 2, world.maxTilesY * 0.27);
-    ctx.strokeStyle = 'rgba(251, 191, 36, 0.85)';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.moveTo(spawn.cx - 6, spawn.cy);
-    ctx.lineTo(spawn.cx + 6, spawn.cy);
-    ctx.moveTo(spawn.cx, spawn.cy - 6);
-    ctx.lineTo(spawn.cx, spawn.cy + 6);
-    ctx.stroke();
-
-    // Regions
-    for (const r of regions) {
-      const p1 = toCanvas(r.x1, r.y1);
-      const p2 = toCanvas(r.x2, r.y2);
-      const rw = Math.max(8, Math.abs(p2.cx - p1.cx));
-      const rh = Math.max(8, Math.abs(p2.cy - p1.cy));
-      const rx = Math.min(p1.cx, p2.cx);
-      const ry = Math.min(p1.cy, p2.cy);
-      ctx.fillStyle = r.disableBuild ? 'rgba(52, 211, 153, 0.28)' : 'rgba(56, 189, 248, 0.25)';
-      ctx.strokeStyle = r.disableBuild ? '#34d399' : '#38bdf8';
-      ctx.lineWidth = 2;
-      ctx.fillRect(rx, ry, rw, rh);
-      ctx.strokeRect(rx, ry, rw, rh);
-      ctx.fillStyle = '#ffffff';
-      ctx.font = '600 11px "JetBrains Mono", monospace';
-      ctx.fillText(r.name, rx + 4, Math.max(12, ry - 4));
-    }
-
-    // Active region drag preview
-    if (mode === 'draw-region' && dragStart && dragEnd) {
-      const p1 = toCanvas(dragStart.x, dragStart.y);
-      const p2 = toCanvas(dragEnd.x, dragEnd.y);
-      const rx = Math.min(p1.cx, p2.cx);
-      const ry = Math.min(p1.cy, p2.cy);
-      const rw = Math.abs(p2.cx - p1.cx);
-      const rh = Math.abs(p2.cy - p1.cy);
-      ctx.fillStyle = 'rgba(251, 191, 36, 0.28)';
-      ctx.strokeStyle = '#fbbf24';
-      ctx.setLineDash([5, 3]);
-      ctx.lineWidth = 2;
-      ctx.fillRect(rx, ry, rw, rh);
-      ctx.strokeRect(rx, ry, rw, rh);
-      ctx.setLineDash([]);
-    }
-
-    // Warps
-    for (const w of warps) {
-      const pt = toCanvas(w.x, w.y);
-      ctx.beginPath();
-      ctx.arc(pt.cx, pt.cy, 5.5, 0, Math.PI * 2);
-      ctx.fillStyle = w.hidden ? '#c084fc' : '#fbbf24';
-      ctx.fill();
-      ctx.strokeStyle = '#0c1218';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-      ctx.fillStyle = '#fef3c7';
-      ctx.font = '600 10px "JetBrains Mono", monospace';
-      ctx.fillText(w.name, pt.cx + 8, pt.cy + 3);
-    }
-
-    // Online players
-    for (const p of players) {
-      const pt = toCanvas(p.tileX || world.maxTilesX / 2, p.tileY || world.maxTilesY * 0.27);
-      ctx.beginPath();
-      ctx.arc(pt.cx, pt.cy, 4.5, 0, Math.PI * 2);
-      ctx.fillStyle = '#38bdf8';
-      ctx.fill();
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-    }
-
-    // Biome labels strip
-    ctx.save();
-    ctx.fillStyle = 'rgba(255,255,255,0.88)';
-    ctx.font = '600 10px "Plus Jakarta Sans", sans-serif';
-    ctx.shadowColor = 'rgba(0,0,0,0.6)';
-    ctx.shadowBlur = 3;
-    ctx.fillText('Dungeon', width * 0.10, surfaceY - 14);
-    ctx.fillText('Snow', width * 0.21, surfaceY - 14);
-    ctx.fillText(evil === 'crimson' ? 'Crimson' : 'Corruption', width * 0.31, surfaceY - 14);
-    ctx.fillText('Forest (Spawn)', width * 0.455, surfaceY - 14);
-    ctx.fillText('Desert', width * 0.65, surfaceY - 14);
-    ctx.fillText('Jungle', width * 0.80, surfaceY - 14);
-    ctx.fillText('UNDERWORLD', 10, height - 18);
-    ctx.restore();
-  }, [world, evil, regions, warps, players, dragStart, dragEnd, mode]);
-
-  const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const t = toTile(e);
-    setCursorTile(t);
-    if (mode === 'draw-region' && dragStart) {
-      setDragEnd(t);
-    }
-    const nearWarp = warps.find((w) => Math.abs(w.x - t.x) < world.maxTilesX * 0.015 && Math.abs(w.y - t.y) < world.maxTilesY * 0.04);
+    const nearWarp = showWarps
+      ? warps.find((w) => Math.abs(w.x - tile.x) < maxX * 0.015 && Math.abs(w.y - tile.y) < maxY * 0.03)
+      : undefined;
     if (nearWarp) {
       setHoveredLabel(`Warp: ${nearWarp.name} (${nearWarp.x}, ${nearWarp.y})`);
       return;
     }
-    const insideRegion = regions.find((r) => t.x >= r.x1 && t.x <= r.x2 && t.y >= r.y1 && t.y <= r.y2);
-    if (insideRegion) {
-      setHoveredLabel(`Region: ${insideRegion.name} (${insideRegion.disableBuild ? 'Protected' : 'Open'})`);
+    const inRegion = showRegions
+      ? regions.find((r) => tile.x >= r.x1 && tile.x <= r.x2 && tile.y >= r.y1 && tile.y <= r.y2)
+      : undefined;
+    if (inRegion) {
+      setHoveredLabel(`Region: ${inRegion.name}${inRegion.disableBuild ? ' (protected)' : ''}`);
       return;
     }
     setHoveredLabel(null);
   };
 
-  const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const t = toTile(e);
+  const handleMouseDown = (evt: React.MouseEvent<HTMLDivElement>) => {
+    if (evt.button !== 0) return;
+    const tile = eventToTile(evt);
     if (mode === 'draw-region') {
-      setDragStart(t);
-      setDragEnd(t);
+      setDragStart(tile);
+      setDragEnd(tile);
     } else if (mode === 'place-warp') {
-      onSelectWarpPoint(t);
+      onSelectWarpPoint(tile);
     } else {
-      const hitWarp = warps.find((w) => Math.abs(w.x - t.x) < world.maxTilesX * 0.018 && Math.abs(w.y - t.y) < world.maxTilesY * 0.045);
+      const hitWarp = warps.find((w) => Math.abs(w.x - tile.x) < maxX * 0.015 && Math.abs(w.y - tile.y) < maxY * 0.03);
       if (hitWarp && onClickWarp) {
         onClickWarp(hitWarp);
         return;
       }
-      const hitRegion = regions.find((r) => t.x >= r.x1 && t.x <= r.x2 && t.y >= r.y1 && t.y <= r.y2);
+      const hitRegion = regions.find((r) => tile.x >= r.x1 && tile.x <= r.x2 && tile.y >= r.y1 && tile.y <= r.y2);
       if (hitRegion && onClickRegion) {
         onClickRegion(hitRegion);
       }
@@ -358,98 +169,294 @@ export default function WorldMapCanvas({
       if (x2 - x1 > 10 && y2 - y1 > 10) {
         onSelectRegionBounds({ x1, y1, x2, y2 });
       }
-      setDragStart(null);
-      setDragEnd(null);
     }
+    setDragStart(null);
+    setDragEnd(null);
   };
 
   return (
-    <section className="rounded-xl border border-[#d5cebd] dark:border-[#253344] bg-[#fffdf8] dark:bg-[#131c26] overflow-hidden terraria-panel">
-      <div className="px-4 py-3 border-b border-[#d5cebd] dark:border-[#253344] flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-sm font-semibold text-[#1c241d] dark:text-[#e6edf3]">
-            Interactive world map
-          </h2>
-          <p className="text-xs text-[#586153] dark:text-[#8ea0b5] tabular-nums">
-            {world.name} ({world.maxTilesX} × {world.maxTilesY} tiles)
-            {cursorTile ? ` · Cursor (${cursorTile.x}, ${cursorTile.y}) · ${getLayerName(cursorTile.y)}` : ''}
-          </p>
+    <section className="rounded-xl border border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7] dark:bg-[#131922] overflow-hidden">
+      {/* Toolbar */}
+      <div className="px-4 py-3 border-b border-[#d6d0c4] dark:border-white/10 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            onClick={() => onModeChange('inspect')}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md cursor-pointer transition-colors ${
+              mode === 'inspect'
+                ? 'bg-emerald-700 dark:bg-emerald-600 text-white'
+                : 'text-[#586058] dark:text-[#8b98a9] hover:bg-[#eae6dd] dark:hover:bg-white/5'
+            }`}
+          >
+            <MousePointer2 className="w-3.5 h-3.5" />
+            Inspect
+          </button>
+          <button
+            onClick={() => onModeChange('draw-region')}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md cursor-pointer transition-colors ${
+              mode === 'draw-region'
+                ? 'bg-sky-700 dark:bg-sky-600 text-white'
+                : 'text-[#586058] dark:text-[#8b98a9] hover:bg-[#eae6dd] dark:hover:bg-white/5'
+            }`}
+          >
+            <Shield className="w-3.5 h-3.5" />
+            Draw region
+          </button>
+          <button
+            onClick={() => onModeChange('place-warp')}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md cursor-pointer transition-colors ${
+              mode === 'place-warp'
+                ? 'bg-amber-600 text-white'
+                : 'text-[#586058] dark:text-[#8b98a9] hover:bg-[#eae6dd] dark:hover:bg-white/5'
+            }`}
+          >
+            <MapPin className="w-3.5 h-3.5" />
+            Place warp
+          </button>
         </div>
 
-        <div className="flex items-center gap-1 p-1 rounded-lg bg-[#ebe6da] dark:bg-[#0c1218] border border-[#d5cebd] dark:border-[#253344]">
-          {[
-            { id: 'inspect', label: 'Inspect', icon: MousePointer2 },
-            { id: 'draw-region', label: 'Draw Region', icon: Shield },
-            { id: 'place-warp', label: 'Place Warp', icon: MapPin },
-          ].map((tool) => {
-            const Icon = tool.icon;
-            const active = mode === tool.id;
-            return (
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Layer toggles */}
+          <div className="flex items-center gap-1 text-[11px]">
+            {[
+              { active: showLandmarks, set: setShowLandmarks, label: 'Landmarks' },
+              { active: showWarps, set: setShowWarps, label: 'Warps' },
+              { active: showRegions, set: setShowRegions, label: 'Regions' },
+              { active: showPlayers, set: setShowPlayers, label: 'Players' },
+            ].map((l) => (
               <button
-                key={tool.id}
-                onClick={() => onModeChange(tool.id as any)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md cursor-pointer whitespace-nowrap transition-colors ${
-                  active
-                    ? 'bg-emerald-700 text-white dark:bg-emerald-600'
-                    : 'text-[#586153] dark:text-[#8ea0b5] hover:text-[#1c241d] dark:hover:text-[#e6edf3]'
+                key={l.label}
+                onClick={() => l.set((v) => !v)}
+                className={`px-2 py-1 rounded-md border cursor-pointer transition-colors ${
+                  l.active
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                    : 'border-[#d6d0c4] dark:border-white/10 text-[#586058] dark:text-[#6f7e91]'
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" />
-                {tool.label}
+                {l.label}
               </button>
-            );
-          })}
+            ))}
+          </div>
+
+          <div className="flex items-center gap-1 border-l border-[#d6d0c4] dark:border-white/10 pl-2">
+            <button
+              onClick={() => setZoom((z) => Math.max(1, Math.round((z - 0.5) * 10) / 10))}
+              className="p-1.5 rounded-md border border-[#d6d0c4] dark:border-white/10 hover:bg-[#eae6dd] dark:hover:bg-white/5 cursor-pointer"
+              aria-label="Zoom out"
+            >
+              <ZoomOut className="w-3.5 h-3.5" />
+            </button>
+            <span className="font-mono text-[11px] w-10 text-center tabular-nums">{Math.round(zoom * 100)}%</span>
+            <button
+              onClick={() => setZoom((z) => Math.min(4, Math.round((z + 0.5) * 10) / 10))}
+              className="p-1.5 rounded-md border border-[#d6d0c4] dark:border-white/10 hover:bg-[#eae6dd] dark:hover:bg-white/5 cursor-pointer"
+              aria-label="Zoom in"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={() => setZoom(1)}
+              className="p-1.5 rounded-md border border-[#d6d0c4] dark:border-white/10 hover:bg-[#eae6dd] dark:hover:bg-white/5 cursor-pointer"
+              aria-label="Reset zoom"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+            {onForceRefreshMap && (
+              <button
+                onClick={onForceRefreshMap}
+                className="p-1.5 rounded-md border border-[#d6d0c4] dark:border-white/10 hover:bg-[#eae6dd] dark:hover:bg-white/5 cursor-pointer"
+                aria-label="Reload live map"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
-      <div className="relative bg-[#0c1218]">
-        <canvas
-          ref={canvasRef}
-          width={width}
-          height={height}
-          onMouseMove={handleMouseMove}
-          onMouseDown={handleMouseDown}
-          onMouseUp={handleMouseUp}
-          onMouseLeave={() => {
-            setCursorTile(null);
-            setHoveredLabel(null);
-            setDragStart(null);
-            setDragEnd(null);
-          }}
-          className={`w-full h-auto block ${
-            mode === 'draw-region' ? 'cursor-crosshair' : mode === 'place-warp' ? 'cursor-cell' : 'cursor-pointer'
-          }`}
-        />
-        {hoveredLabel && (
-          <div className="absolute top-3 left-3 px-2.5 py-1 text-xs font-mono rounded-md bg-black/75 text-amber-200 border border-amber-400/40 pointer-events-none">
-            {hoveredLabel}
+      {/* Real Binary World Map Viewport */}
+      {!parsedMeta ? (
+        <div className="px-6 py-16 text-center bg-[#0d1117] text-[#8b98a9] space-y-3">
+          <Compass className="w-9 h-9 mx-auto text-[#4ba3e3]/70" />
+          <div className="space-y-1 max-w-md mx-auto">
+            <p className="text-sm font-medium text-[#e8edf3]">No real .wld world file found yet</p>
+            <p className="text-xs leading-relaxed">
+              Start your server once to generate the Terraria world file, or import an existing <code className="font-mono">.wld</code> file to render its exact terrain, biomes, liquids, dungeon, spawn point, and boss progression.
+            </p>
           </div>
-        )}
-      </div>
+          {onImportWorld && (
+            <button
+              onClick={onImportWorld}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              Import .wld world file
+            </button>
+          )}
+        </div>
+      ) : (
+        <div ref={scrollRef} className="overflow-auto bg-[#090d12] select-none">
+          <div
+            className={`relative mx-auto ${
+              mode === 'draw-region'
+                ? 'cursor-crosshair'
+                : mode === 'place-warp'
+                ? 'cursor-cell'
+                : 'cursor-default'
+            }`}
+            style={{
+              width: zoom === 1 ? '100%' : `${zoom * 100}%`,
+              minWidth: `${baseW}px`,
+              aspectRatio: `${maxX} / ${maxY}`,
+            }}
+            onMouseMove={handleMouseMove}
+            onMouseDown={handleMouseDown}
+            onMouseUp={handleMouseUp}
+            onMouseLeave={() => {
+              setCursorTile(null);
+              setHoveredLabel(null);
+            }}
+          >
+            {!imgLoaded && !imgError && (
+              <div className="absolute inset-0 flex items-center justify-center text-xs text-[#8b98a9] bg-[#090d12]">
+                Rendering real world map from {parsedMeta.fileName}...
+              </div>
+            )}
+            {imgError ? (
+              <div className="absolute inset-0 flex items-center justify-center text-xs text-rose-300 bg-[#090d12]">
+                Failed to render .wld tile map. Try reloading after the world finishes saving.
+              </div>
+            ) : (
+              <img
+                src={mapUrl}
+                alt={`Real map of ${parsedMeta.name}`}
+                draggable={false}
+                onLoad={() => setImgLoaded(true)}
+                onError={() => setImgError(true)}
+                className="w-full h-full block"
+                style={{ imageRendering: zoom >= 2 ? 'pixelated' : 'auto' }}
+              />
+            )}
 
-      <div className="px-4 py-2.5 border-t border-[#d5cebd] dark:border-[#253344] flex flex-wrap items-center gap-4 text-[11px] text-[#586153] dark:text-[#8ea0b5]">
-        <span className="inline-flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-xs bg-emerald-400/70 border border-emerald-400" /> Protected region
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-xs bg-sky-400/60 border border-sky-400" /> Open region
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-full bg-amber-400" /> Public warp
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-full bg-purple-400" /> Hidden warp
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-full bg-sky-400 border border-white" /> Online player
-        </span>
-        <span className="ml-auto text-[#586153] dark:text-[#8ea0b5]">
-          {mode === 'draw-region'
-            ? 'Drag anywhere on the map to capture region bounds.'
-            : mode === 'place-warp'
-            ? 'Click any tile on the map to prefill warp coordinates.'
-            : 'Click any warp or region to inspect it.'}
-        </span>
+            {/* Spawn & Dungeon real landmarks */}
+            {showLandmarks && (
+              <>
+                <div
+                  className="absolute -translate-x-1/2 -translate-y-full pointer-events-none flex flex-col items-center"
+                  style={{ left: `${toPctX(parsedMeta.spawnTileX)}%`, top: `${toPctY(parsedMeta.spawnTileY)}%` }}
+                >
+                  <span className="px-1.5 py-0.5 text-[10px] font-mono bg-black/80 text-emerald-300 rounded border border-emerald-400/50 mb-0.5 inline-flex items-center gap-1 whitespace-nowrap">
+                    <Home className="w-2.5 h-2.5" /> Spawn
+                  </span>
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 ring-2 ring-black" />
+                </div>
+                {parsedMeta.dungeonX > 0 && (
+                  <div
+                    className="absolute -translate-x-1/2 -translate-y-full pointer-events-none flex flex-col items-center"
+                    style={{ left: `${toPctX(parsedMeta.dungeonX)}%`, top: `${toPctY(parsedMeta.dungeonY)}%` }}
+                  >
+                    <span className="px-1.5 py-0.5 text-[10px] font-mono bg-black/80 text-sky-300 rounded border border-sky-400/50 mb-0.5 inline-flex items-center gap-1 whitespace-nowrap">
+                      <Skull className="w-2.5 h-2.5" /> Dungeon
+                    </span>
+                    <span className="w-2 h-2 rounded-full bg-sky-400 ring-2 ring-black" />
+                  </div>
+                )}
+              </>
+            )}
+
+            {/* Regions */}
+            {showRegions &&
+              regions.map((r) => (
+                <div
+                  key={r.name}
+                  className="absolute pointer-events-none border border-sky-400 bg-sky-500/20"
+                  style={{
+                    left: `${toPctX(r.x1)}%`,
+                    top: `${toPctY(r.y1)}%`,
+                    width: `${Math.max(0.5, toPctX(r.x2) - toPctX(r.x1))}%`,
+                    height: `${Math.max(0.5, toPctY(r.y2) - toPctY(r.y1))}%`,
+                  }}
+                >
+                  <span className="absolute -top-4 left-0 text-[10px] font-mono px-1 rounded bg-sky-950/90 text-sky-200 whitespace-nowrap">
+                    {r.name}
+                  </span>
+                </div>
+              ))}
+
+            {/* Active drag region box */}
+            {dragStart && dragEnd && mode === 'draw-region' && (
+              <div
+                className="absolute pointer-events-none border-2 border-dashed border-amber-400 bg-amber-400/15"
+                style={{
+                  left: `${toPctX(Math.min(dragStart.x, dragEnd.x))}%`,
+                  top: `${toPctY(Math.min(dragStart.y, dragEnd.y))}%`,
+                  width: `${Math.abs(toPctX(dragEnd.x) - toPctX(dragStart.x))}%`,
+                  height: `${Math.abs(toPctY(dragEnd.y) - toPctY(dragStart.y))}%`,
+                }}
+              />
+            )}
+
+            {/* Warps */}
+            {showWarps &&
+              warps.map((w) => (
+                <div
+                  key={w.name}
+                  className="absolute -translate-x-1/2 -translate-y-1/2 pointer-events-none flex flex-col items-center"
+                  style={{ left: `${toPctX(w.x)}%`, top: `${toPctY(w.y)}%` }}
+                >
+                  <span className="w-2.5 h-2.5 rounded-full bg-amber-400 ring-2 ring-black" />
+                  <span className="mt-0.5 text-[10px] font-mono px-1 rounded bg-black/80 text-amber-300 whitespace-nowrap">
+                    {w.name}
+                  </span>
+                </div>
+              ))}
+
+            {/* Live Players */}
+            {showPlayers &&
+              players
+                .filter((p) => p.active && p.tileX > 0 && p.tileY > 0)
+                .map((p) => (
+                  <div
+                    key={p.id}
+                    className="absolute -translate-x-1/2 -translate-y-1/2 pointer-events-none flex flex-col items-center"
+                    style={{ left: `${toPctX(p.tileX)}%`, top: `${toPctY(p.tileY)}%` }}
+                  >
+                    <span className="w-2.5 h-2.5 rounded-full bg-white ring-2 ring-emerald-500" />
+                    <span className="mt-0.5 text-[10px] font-mono px-1 rounded bg-black/85 text-white whitespace-nowrap">
+                      {p.name}
+                    </span>
+                  </div>
+                ))}
+          </div>
+        </div>
+      )}
+
+      {/* Status bar */}
+      <div className="px-4 py-2.5 border-t border-[#d6d0c4] dark:border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-[#586058] dark:text-[#8b98a9] tabular-nums">
+        <div className="flex flex-wrap items-center gap-3">
+          {cursorTile ? (
+            <>
+              <span className="text-[#151b17] dark:text-[#e8edf3]">
+                Tile ({cursorTile.x}, {cursorTile.y})
+              </span>
+              <span>{describeLocation(cursorTile.x, cursorTile.y)}</span>
+            </>
+          ) : (
+            <span>
+              {parsedMeta
+                ? `Real .wld map: ${parsedMeta.name} (${parsedMeta.maxTilesX}×${parsedMeta.maxTilesY})`
+                : `Dimensions: ${world.maxTilesX}×${world.maxTilesY}`}
+            </span>
+          )}
+        </div>
+        <div className="truncate max-w-sm">
+          {hoveredLabel ? (
+            <span className="text-emerald-600 dark:text-emerald-400">{hoveredLabel}</span>
+          ) : parsedMeta ? (
+            <span>{parsedMeta.tileCountSampled.toLocaleString()} tile runs rendered</span>
+          ) : (
+            <span>Height {baseH}px</span>
+          )}
+        </div>
       </div>
     </section>
   );

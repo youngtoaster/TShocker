@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Copy, Download, Save, Link2, Check, RefreshCw, Sparkles, Unlink } from 'lucide-react';
 import type { AppMeta, InstallBundle, InstallConfig, ServerDetail, SetupLinkInfo } from '../types';
 import { apiFetch, copyToClipboard, downloadTextFile } from '../lib/api';
+import BrowserAccessPanel from './BrowserAccessPanel';
 
 interface InstallSetupViewProps {
   server: ServerDetail;
@@ -156,12 +157,12 @@ export default function InstallSetupView({ server, meta, onRefresh, onNotify }: 
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 pb-6 border-b border-[#d5cebd] dark:border-[#253344]">
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 pb-6 border-b border-[#d6d0c4] dark:border-white/10">
         <div>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-[#1c241d] dark:text-[#e6edf3]">
+          <h1 className="font-display text-2xl font-semibold tracking-tight text-[#151b17] dark:text-[#e8edf3]">
             Install &amp; Setup Studio
           </h1>
-          <p className="mt-1 text-sm text-[#586153] dark:text-[#8ea0b5]">
+          <p className="mt-1 text-sm text-[#586058] dark:text-[#8b98a9]">
             Fetch your entire server bundle with one shell command, apply Terraria presets, or link a live remote TShock server.
           </p>
         </div>
@@ -169,7 +170,7 @@ export default function InstallSetupView({ server, meta, onRefresh, onNotify }: 
           <button
             onClick={handleDownloadAll}
             disabled={!bundle}
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#fffdf8] dark:bg-[#131c26] text-[#1c241d] dark:text-[#e6edf3] hover:bg-[#ebe6da] dark:hover:bg-[#1a2634] transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7] dark:bg-[#131922] text-[#151b17] dark:text-[#e8edf3] hover:bg-[#eae6dd] dark:hover:bg-white/5 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
           >
             <Download className="w-4 h-4" />
             Export JSON
@@ -185,11 +186,14 @@ export default function InstallSetupView({ server, meta, onRefresh, onNotify }: 
         </div>
       </div>
 
+      {/* Browser Access (LAN / Phone Control Panel) */}
+      <BrowserAccessPanel onNotify={onNotify} />
+
       {/* ONE-CLICK SHELL FETCH COMMAND (Primary export workflow) */}
       <section className="rounded-xl border border-emerald-600/35 dark:border-emerald-500/35 bg-gradient-to-br from-[#0e1e1a] to-[#0c141d] p-5 text-slate-100 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="font-display text-base font-bold text-emerald-300">
+            <h2 className="font-display text-base font-semibold text-emerald-300">
               One-click server fetch command
             </h2>
             <p className="text-xs text-slate-300 mt-0.5">
@@ -242,7 +246,7 @@ export default function InstallSetupView({ server, meta, onRefresh, onNotify }: 
 
       {/* One-Click Server Presets */}
       <section className="space-y-2.5">
-        <div className="flex items-center gap-2 text-xs font-semibold text-[#586153] dark:text-[#8ea0b5]">
+        <div className="flex items-center gap-2 text-xs font-semibold text-[#586058] dark:text-[#8b98a9]">
           <Sparkles className="w-3.5 h-3.5 text-amber-500" />
           <span>One-click realm presets</span>
         </div>
@@ -252,17 +256,17 @@ export default function InstallSetupView({ server, meta, onRefresh, onNotify }: 
               key={p.id}
               onClick={() => handleApplyPreset(p.id)}
               disabled={applyingPreset === p.id}
-              className="text-left p-4 rounded-xl border border-[#d5cebd] dark:border-[#253344] bg-[#fffdf8] dark:bg-[#131c26] hover:border-emerald-600/60 dark:hover:border-emerald-500/60 transition-colors cursor-pointer terraria-panel"
+              className="text-left p-4 rounded-xl border border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7] dark:bg-[#131922] hover:border-emerald-600/60 dark:hover:border-emerald-500/60 transition-colors cursor-pointer terraria-panel"
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="font-display text-sm font-bold text-[#1c241d] dark:text-[#e6edf3]">
+                <span className="font-display text-sm font-semibold text-[#151b17] dark:text-[#e8edf3]">
                   {p.name}
                 </span>
                 <span className="text-[11px] font-mono text-amber-700 dark:text-amber-400">
                   {['Classic', 'Expert', 'Master', 'Journey'][p.difficulty]}
                 </span>
               </div>
-              <p className="mt-1 text-xs text-[#586153] dark:text-[#8ea0b5] leading-relaxed">{p.tagline}</p>
+              <p className="mt-1 text-xs text-[#586058] dark:text-[#8b98a9] leading-relaxed">{p.tagline}</p>
             </button>
           ))}
         </div>
@@ -272,11 +276,11 @@ export default function InstallSetupView({ server, meta, onRefresh, onNotify }: 
         {/* Left: Configuration form */}
         <div className="xl:col-span-5 space-y-6">
           {/* Connect an existing live TShock server */}
-          <section className="border border-[#d5cebd] dark:border-[#253344] rounded-xl bg-[#fffdf8] dark:bg-[#131c26] p-5 space-y-3 terraria-panel">
+          <section className="border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] p-5 space-y-3 terraria-panel">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Link2 className="w-4 h-4 text-sky-500" />
-                <h2 className="text-sm font-semibold text-[#1c241d] dark:text-[#e6edf3]">
+                <h2 className="text-sm font-semibold text-[#151b17] dark:text-[#e8edf3]">
                   Live TShock server proxy
                 </h2>
               </div>
@@ -290,7 +294,7 @@ export default function InstallSetupView({ server, meta, onRefresh, onNotify }: 
                 </button>
               )}
             </div>
-            <p className="text-xs text-[#586153] dark:text-[#8ea0b5]">
+            <p className="text-xs text-[#586058] dark:text-[#8b98a9]">
               Link a running TShock server REST endpoint (e.g. <code className="font-mono">http://your-host:7878</code>). Once saved, Console, Broadcasts, Players, Bans, and World Actions proxy live directly to it.
             </p>
             <input
@@ -298,20 +302,20 @@ export default function InstallSetupView({ server, meta, onRefresh, onNotify }: 
               value={remoteUrl}
               onChange={(e) => setRemoteUrl(e.target.value)}
               placeholder="http://127.0.0.1:7878"
-              className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+              className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
             />
             <input
               type="password"
               value={remoteToken}
               onChange={(e) => setRemoteToken(e.target.value)}
               placeholder={server.hasRemoteToken ? 'Token saved (enter new to replace)' : 'TShock REST API token'}
-              className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+              className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
             />
             <div className="flex gap-2">
               <button
                 onClick={() => handleTestRemote(false)}
                 disabled={testingRemote}
-                className="flex-1 px-3 py-2 text-xs font-medium rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] text-[#1c241d] dark:text-[#e6edf3] hover:bg-[#ebe6da] dark:hover:bg-[#1a2634] cursor-pointer"
+                className="flex-1 px-3 py-2 text-xs font-medium rounded-lg border border-[#d6d0c4] dark:border-white/10 text-[#151b17] dark:text-[#e8edf3] hover:bg-[#eae6dd] dark:hover:bg-white/5 cursor-pointer"
               >
                 Test Connection
               </button>
@@ -324,19 +328,19 @@ export default function InstallSetupView({ server, meta, onRefresh, onNotify }: 
               </button>
             </div>
             {remoteResult && (
-              <pre className="mt-2 p-3 text-xs font-mono rounded-lg bg-[#0c1218] border border-[#253344] text-slate-200 overflow-x-auto max-h-40">
+              <pre className="mt-2 p-3 text-xs font-mono rounded-lg bg-[#0d1117] border border-white/10 text-slate-200 overflow-x-auto max-h-40">
                 {remoteResult}
               </pre>
             )}
           </section>
 
-          <section className="border border-[#d5cebd] dark:border-[#253344] rounded-xl bg-[#fffdf8] dark:bg-[#131c26] p-5 space-y-4 terraria-panel">
-            <h2 className="text-sm font-semibold text-[#1c241d] dark:text-[#e6edf3]">
+          <section className="border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] p-5 space-y-4 terraria-panel">
+            <h2 className="text-sm font-semibold text-[#151b17] dark:text-[#e8edf3]">
               1. Target environment
             </h2>
             <div className="grid grid-cols-2 gap-3">
               <label className="block">
-                <span className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">Operating system</span>
+                <span className="text-xs font-medium text-[#586058] dark:text-[#8b98a9]">Operating system</span>
                 <select
                   value={form.platform}
                   onChange={(e) => {
@@ -345,7 +349,7 @@ export default function InstallSetupView({ server, meta, onRefresh, onNotify }: 
                     if (p === 'windows') setActiveFile('install.ps1');
                     else if (form.deployMode !== 'docker') setActiveFile('install.sh');
                   }}
-                  className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                  className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
                 >
                   <option value="linux">Linux</option>
                   <option value="windows">Windows</option>
@@ -354,11 +358,11 @@ export default function InstallSetupView({ server, meta, onRefresh, onNotify }: 
               </label>
 
               <label className="block">
-                <span className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">Architecture</span>
+                <span className="text-xs font-medium text-[#586058] dark:text-[#8b98a9]">Architecture</span>
                 <select
                   value={form.arch}
                   onChange={(e) => update('arch', e.target.value as InstallConfig['arch'])}
-                  className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                  className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
                 >
                   <option value="x64">x64 (amd64)</option>
                   <option value="arm64">arm64</option>
@@ -366,7 +370,7 @@ export default function InstallSetupView({ server, meta, onRefresh, onNotify }: 
               </label>
 
               <label className="block">
-                <span className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">Deployment mode</span>
+                <span className="text-xs font-medium text-[#586058] dark:text-[#8b98a9]">Deployment mode</span>
                 <select
                   value={form.deployMode}
                   onChange={(e) => {
@@ -375,7 +379,7 @@ export default function InstallSetupView({ server, meta, onRefresh, onNotify }: 
                     if (m === 'docker') setActiveFile('docker-compose.yml');
                     else setActiveFile(form.platform === 'windows' ? 'install.ps1' : 'install.sh');
                   }}
-                  className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                  className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
                 >
                   <option value="docker">Docker Compose</option>
                   <option value="native">Native Script Installer</option>
@@ -384,77 +388,77 @@ export default function InstallSetupView({ server, meta, onRefresh, onNotify }: 
               </label>
 
               <label className="block">
-                <span className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">TShock version</span>
+                <span className="text-xs font-medium text-[#586058] dark:text-[#8b98a9]">TShock version</span>
                 <input
                   type="text"
                   value={form.tshockVersion}
                   onChange={(e) => update('tshockVersion', e.target.value)}
-                  className="mt-1 w-full px-3 py-2 text-sm font-mono rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                  className="mt-1 w-full px-3 py-2 text-sm font-mono rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
                 />
               </label>
 
               <label className="block">
-                <span className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">.NET runtime</span>
+                <span className="text-xs font-medium text-[#586058] dark:text-[#8b98a9]">.NET runtime</span>
                 <input
                   type="text"
                   value={form.dotnetVersion}
                   onChange={(e) => update('dotnetVersion', e.target.value)}
-                  className="mt-1 w-full px-3 py-2 text-sm font-mono rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                  className="mt-1 w-full px-3 py-2 text-sm font-mono rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
                 />
               </label>
 
               <label className="block">
-                <span className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">Install folder</span>
+                <span className="text-xs font-medium text-[#586058] dark:text-[#8b98a9]">Install folder</span>
                 <input
                   type="text"
                   value={form.installDir}
                   onChange={(e) => update('installDir', e.target.value)}
-                  className="mt-1 w-full px-3 py-2 text-sm font-mono rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                  className="mt-1 w-full px-3 py-2 text-sm font-mono rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
                 />
               </label>
             </div>
           </section>
 
-          <section className="border border-[#d5cebd] dark:border-[#253344] rounded-xl bg-[#fffdf8] dark:bg-[#131c26] p-5 space-y-4 terraria-panel">
-            <h2 className="text-sm font-semibold text-[#1c241d] dark:text-[#e6edf3]">
+          <section className="border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] p-5 space-y-4 terraria-panel">
+            <h2 className="text-sm font-semibold text-[#151b17] dark:text-[#e8edf3]">
               2. World &amp; network flags
             </h2>
             <div className="grid grid-cols-2 gap-3">
               <label className="block">
-                <span className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">Game port</span>
+                <span className="text-xs font-medium text-[#586058] dark:text-[#8b98a9]">Game port</span>
                 <input
                   type="number"
                   value={form.port}
                   onChange={(e) => update('port', Number(e.target.value) || 7777)}
-                  className="mt-1 w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                  className="mt-1 w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
                 />
               </label>
               <label className="block">
-                <span className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">REST API port</span>
+                <span className="text-xs font-medium text-[#586058] dark:text-[#8b98a9]">REST API port</span>
                 <input
                   type="number"
                   value={form.restPort}
                   onChange={(e) => update('restPort', Number(e.target.value) || 7878)}
-                  className="mt-1 w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                  className="mt-1 w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
                 />
               </label>
               <label className="block">
-                <span className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">Max players</span>
+                <span className="text-xs font-medium text-[#586058] dark:text-[#8b98a9]">Max players</span>
                 <input
                   type="number"
                   min={1}
                   max={255}
                   value={form.maxPlayers}
                   onChange={(e) => update('maxPlayers', Number(e.target.value) || 8)}
-                  className="mt-1 w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                  className="mt-1 w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
                 />
               </label>
               <label className="block">
-                <span className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">Tile provider</span>
+                <span className="text-xs font-medium text-[#586058] dark:text-[#8b98a9]">Tile provider</span>
                 <select
                   value={form.tileProvider}
                   onChange={(e) => update('tileProvider', e.target.value as InstallConfig['tileProvider'])}
-                  className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                  className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
                 >
                   <option value="constileation">Constileation</option>
                   <option value="heaptile">HeapTile</option>
@@ -462,11 +466,11 @@ export default function InstallSetupView({ server, meta, onRefresh, onNotify }: 
                 </select>
               </label>
               <label className="block">
-                <span className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">Auto-create world</span>
+                <span className="text-xs font-medium text-[#586058] dark:text-[#8b98a9]">Auto-create world</span>
                 <select
                   value={form.autoCreate}
                   onChange={(e) => update('autoCreate', Number(e.target.value) as 0 | 1 | 2 | 3)}
-                  className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                  className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
                 >
                   <option value={0}>Disabled (load existing)</option>
                   <option value={1}>Small (4200×1200)</option>
@@ -475,11 +479,11 @@ export default function InstallSetupView({ server, meta, onRefresh, onNotify }: 
                 </select>
               </label>
               <label className="block">
-                <span className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">Difficulty</span>
+                <span className="text-xs font-medium text-[#586058] dark:text-[#8b98a9]">Difficulty</span>
                 <select
                   value={form.difficulty}
                   onChange={(e) => update('difficulty', Number(e.target.value) as 0 | 1 | 2 | 3)}
-                  className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                  className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
                 >
                   <option value={0}>Classic (0)</option>
                   <option value={1}>Expert (1)</option>
@@ -488,11 +492,11 @@ export default function InstallSetupView({ server, meta, onRefresh, onNotify }: 
                 </select>
               </label>
               <label className="block">
-                <span className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">World evil</span>
+                <span className="text-xs font-medium text-[#586058] dark:text-[#8b98a9]">World evil</span>
                 <select
                   value={form.worldEvil}
                   onChange={(e) => update('worldEvil', e.target.value as InstallConfig['worldEvil'])}
-                  className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                  className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
                 >
                   <option value="random">Random</option>
                   <option value="corrupt">Corruption</option>
@@ -500,13 +504,13 @@ export default function InstallSetupView({ server, meta, onRefresh, onNotify }: 
                 </select>
               </label>
               <label className="block">
-                <span className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">Server password</span>
+                <span className="text-xs font-medium text-[#586058] dark:text-[#8b98a9]">Server password</span>
                 <input
                   type="text"
                   value={form.password}
                   onChange={(e) => update('password', e.target.value)}
                   placeholder="Optional"
-                  className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                  className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
                 />
               </label>
             </div>
@@ -515,31 +519,31 @@ export default function InstallSetupView({ server, meta, onRefresh, onNotify }: 
 
         {/* Right: Generated command & file viewer */}
         <div className="xl:col-span-7 space-y-6">
-          <section className="border border-[#d5cebd] dark:border-[#253344] rounded-xl bg-[#fffdf8] dark:bg-[#131c26] p-5 space-y-3 terraria-panel">
+          <section className="border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] p-5 space-y-3 terraria-panel">
             <div className="flex items-center justify-between gap-3">
-              <h2 className="text-sm font-semibold text-[#1c241d] dark:text-[#e6edf3]">
+              <h2 className="text-sm font-semibold text-[#151b17] dark:text-[#e8edf3]">
                 Generated startup command
               </h2>
               <button
                 onClick={() => bundle && handleCopy(bundle.cliCommand, 'cli')}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-[#d5cebd] dark:border-[#2a3b4e] text-[#1c241d] dark:text-[#e6edf3] hover:bg-[#ebe6da] dark:hover:bg-[#1a2634] cursor-pointer whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-[#d6d0c4] dark:border-white/10 text-[#151b17] dark:text-[#e8edf3] hover:bg-[#eae6dd] dark:hover:bg-white/5 cursor-pointer whitespace-nowrap shrink-0"
               >
                 {copiedKey === 'cli' ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
                 {copiedKey === 'cli' ? 'Copied' : 'Copy command'}
               </button>
             </div>
-            <pre className="p-3.5 text-xs font-mono leading-relaxed rounded-lg bg-[#0c1218] text-emerald-200 border border-[#253344] whitespace-pre-wrap break-words select-all">
+            <pre className="p-3.5 text-xs font-mono leading-relaxed rounded-lg bg-[#0d1117] text-emerald-200 border border-white/10 whitespace-pre-wrap break-words select-all">
               {bundle?.cliCommand || 'Loading...'}
             </pre>
             {bundle && (
-              <p className="text-xs text-[#586153] dark:text-[#8ea0b5] break-all">
+              <p className="text-xs text-[#586058] dark:text-[#8b98a9] break-all">
                 .NET runtime archive: <span className="font-mono">{bundle.dotnetRuntimeUrl}</span>
               </p>
             )}
           </section>
 
-          <section className="border border-[#d5cebd] dark:border-[#253344] rounded-xl bg-[#fffdf8] dark:bg-[#131c26] overflow-hidden terraria-panel">
-            <div className="px-4 py-3 border-b border-[#d5cebd] dark:border-[#253344] flex items-center justify-between gap-3 flex-wrap">
+          <section className="border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] overflow-hidden terraria-panel">
+            <div className="px-4 py-3 border-b border-[#d6d0c4] dark:border-white/10 flex items-center justify-between gap-3 flex-wrap">
               <div className="flex items-center gap-1 overflow-x-auto">
                 {FILE_ORDER.map((fname) => (
                   <button
@@ -548,7 +552,7 @@ export default function InstallSetupView({ server, meta, onRefresh, onNotify }: 
                     className={`px-2.5 py-1.5 text-xs font-mono rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       activeFile === fname
                         ? 'bg-emerald-700 text-white dark:bg-emerald-600'
-                        : 'text-[#586153] dark:text-[#8ea0b5] hover:bg-[#ebe6da] dark:hover:bg-[#1a2634]'
+                        : 'text-[#586058] dark:text-[#8b98a9] hover:bg-[#eae6dd] dark:hover:bg-white/5'
                     }`}
                   >
                     {fname}
@@ -558,7 +562,7 @@ export default function InstallSetupView({ server, meta, onRefresh, onNotify }: 
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   onClick={() => handleCopy(currentContent, activeFile)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-[#d5cebd] dark:border-[#2a3b4e] text-[#1c241d] dark:text-[#e6edf3] hover:bg-[#ebe6da] dark:hover:bg-[#1a2634] cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-[#d6d0c4] dark:border-white/10 text-[#151b17] dark:text-[#e8edf3] hover:bg-[#eae6dd] dark:hover:bg-white/5 cursor-pointer whitespace-nowrap"
                 >
                   {copiedKey === activeFile ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
                   Copy
@@ -572,7 +576,7 @@ export default function InstallSetupView({ server, meta, onRefresh, onNotify }: 
                 </button>
               </div>
             </div>
-            <pre className="p-5 text-xs font-mono leading-relaxed bg-[#0c1218] text-slate-100 overflow-auto max-h-[500px]">
+            <pre className="p-5 text-xs font-mono leading-relaxed bg-[#0d1117] text-slate-100 overflow-auto max-h-[500px]">
               {currentContent}
             </pre>
           </section>

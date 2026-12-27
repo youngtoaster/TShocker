@@ -1,10 +1,14 @@
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { appStore, APP_VERSION } from './store.ts';
 import { jobManager } from './jobs.ts';
 import { processManager, type ServerEngine } from './processManager.ts';
 import { getDataRoot, getDotnetDir, getEngineDir, getServerDir, getSteamCmdDir } from './paths.ts';
+import { parseTerrariaWorld } from './worldParser.ts';
+import { getLanNetworkInfo, readDesktopConfig, writeDesktopConfig } from './network.ts';
+import { getPresetById } from './presets.ts';
 import {
   checkAppRelease,
   checkTModLoaderRelease,
@@ -336,6 +340,276 @@ export function createDesktopRoutes() {
       appStore.saveNow();
     }
     res.json({ copied });
+  });
+
+  // --- Browser Access & LAN Network Info ---
+  router.get('/network/info', (_req, res) => {
+    const net = getLanNetworkInfo();
+    const cfg = readDesktopConfig();
+    const port = Number(process.env.TSHOCKER_ACTIVE_PORT || cfg.browserAccessPort || 47821);
+    const boundHost = process.env.TSHOCKER_ACTIVE_HOST || (cfg.browserAccessEnabled ? '0.0.0.0' : '127.0.0.1');
+    const lanActive = boundHost === '0.0.0.0';
+
+    res.json({
+      lanIps: net.lanIps,
+      primaryLanIp: net.primaryLanIp,
+      hostname: net.hostname,
+      browserAccessEnabled: cfg.browserAccessEnabled,
+      browserAccessActive: lanActive,
+      browserAccessPort: port,
+      hasPasscode: Boolean(cfg.browserAccessPasscode),
+      browserAccessPasscode: cfg.browserAccessPasscode || '',
+      localBrowserUrl: `http://127.0.0.1:${port}`,
+      lanBrowserUrl: net.primaryLanIp ? `http://${net.primaryLanIp}:${port}` : null,
+      restartRequired: cfg.browserAccessEnabled !== lanActive || cfg.browserAccessPort !== port,
+    });
+  });
+
+  router.put('/network/browser-access', (req, res) => {
+    const patch: Record<string, any> = {};
+    if (typeof req.body?.enabled === 'boolean') patch.browserAccessEnabled = req.body.enabled;
+    if (req.body?.port !== undefined) patch.browserAccessPort = Number(req.body.port) || 47821;
+    if (req.body?.regeneratePasscode) {
+      patch.browserAccessPasscode = crypto.randomBytes(4).toString('hex').toUpperCase();
+    } else if (typeof req.body?.passcode === 'string' && req.body.passcode.trim().length >= 4) {
+      patch.browserAccessPasscode = req.body.passcode.trim();
+    }
+    const next = writeDesktopConfig(patch);
+    const net = getLanNetworkInfo();
+    res.json({
+      settings: next,
+      localBrowserUrl: `http://127.0.0.1:${next.browserAccessPort}`,
+      lanBrowserUrl: net.primaryLanIp ? `http://${net.primaryLanIp}:${next.browserAccessPort}` : null,
+    });
+  });
+
+  // --- Real Terraria .wld File Parser & Live Map Image ---
+  function listWorldFiles(serverId: string) {
+    const worldsDir = path.join(getServerDir(serverId), 'worlds');
+    fs.mkdirSync(worldsDir, { recursive: true });
+    return fs
+      .readdirSync(worldsDir)
+      .filter((f) => f.toLowerCase().endsWith('.wld'))
+      .map((f) => {
+        const full = path.join(worldsDir, f);
+        const st = fs.statSync(full);
+        return { fileName: f, filePath: full, sizeBytes: st.size, modifiedAt: st.mtime.toISOString() };
+      })
+      .sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt));
+  }
+
+  function resolveActiveWld(serverId: string, preferredName?: string): string | null {
+    const server = appStore.servers.get(serverId);
+    const files = listWorldFiles(serverId);
+    if (files.length === 0) return null;
+    if (preferredName) {
+      const exact = files.find((f) => f.fileName.toLowerCase() === preferredName.toLowerCase());
+      if (exact) return exact.filePath;
+    }
+    if (server?.world?.name) {
+      const safeTarget = `${server.world.name.replace(/[^a-zA-Z0-9_-]/g, '_')}.wld`.toLowerCase();
+      const match = files.find((f) => f.fileName.toLowerCase() === safeTarget || f.fileName.toLowerCase().startsWith(server.world.name.toLowerCase()));
+      if (match) return match.filePath;
+    }
+    return files[0].filePath;
+  }
+
+  router.get('/servers/:id/world/files', (req, res) => {
+    const server = appStore.servers.get(String(req.params.id));
+    if (!server) return res.status(404).json({ error: 'Server not found.' });
+    res.json({
+      worldsDir: path.join(getServerDir(server.id), 'worlds'),
+      files: listWorldFiles(server.id),
+    });
+  });
+
+  router.get('/servers/:id/world/parsed', (req, res) => {
+    const server = appStore.servers.get(String(req.params.id));
+    if (!server) return res.status(404).json({ error: 'Server not found.' });
+    const fileParam = req.query.file ? path.basename(String(req.query.file)) : undefined;
+    const wldPath = resolveActiveWld(server.id, fileParam);
+    if (!wldPath) {
+      return res.json({ available: false, meta: null, worldsDir: path.join(getServerDir(server.id), 'worlds') });
+    }
+    try {
+      const { meta } = parseTerrariaWorld(wldPath, { renderPng: false });
+      // Sync live server world metadata from real .wld
+      server.world.name = meta.name || server.world.name;
+      server.world.maxTilesX = meta.maxTilesX;
+      server.world.maxTilesY = meta.maxTilesY;
+      server.world.hardmode = meta.hardmode;
+      server.world.difficulty = meta.gameMode;
+      server.world.time = Math.round(meta.time);
+      server.world.dayTime = meta.dayTime;
+      server.world.bloodMoon = meta.bloodMoon;
+      server.world.eclipse = meta.eclipse;
+      return res.json({ available: true, meta });
+    } catch (err: any) {
+      return res.status(422).json({ available: false, error: err.message });
+    }
+  });
+
+  router.get('/servers/:id/world/map-image', (req, res) => {
+    const server = appStore.servers.get(String(req.params.id));
+    if (!server) return res.status(404).json({ error: 'Server not found.' });
+    const fileParam = req.query.file ? path.basename(String(req.query.file)) : undefined;
+    const wldPath = resolveActiveWld(server.id, fileParam);
+    if (!wldPath) {
+      return res.status(404).json({ error: 'No .wld file found for this realm yet.' });
+    }
+    const outW = Number.parseInt(String(req.query.w || '960'), 10) || 960;
+    const outH = Number.parseInt(String(req.query.h || '300'), 10) || 300;
+    try {
+      const { png } = parseTerrariaWorld(wldPath, { renderPng: true, outWidth: outW, outHeight: outH });
+      if (!png) return res.status(500).json({ error: 'Failed to render map image.' });
+      res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Cache-Control', 'no-store');
+      return res.send(png);
+    } catch (err: any) {
+      return res.status(422).json({ error: err.message });
+    }
+  });
+
+  router.post('/servers/:id/world/import-wld', (req, res) => {
+    const server = appStore.servers.get(String(req.params.id));
+    if (!server) return res.status(404).json({ error: 'Server not found.' });
+    const worldsDir = path.join(getServerDir(server.id), 'worlds');
+    fs.mkdirSync(worldsDir, { recursive: true });
+
+    try {
+      let targetPath = '';
+      if (typeof req.body?.filePath === 'string' && fs.existsSync(req.body.filePath)) {
+        const name = path.basename(req.body.filePath);
+        if (!name.toLowerCase().endsWith('.wld')) {
+          return res.status(400).json({ error: 'Only .wld files can be imported.' });
+        }
+        targetPath = path.join(worldsDir, name);
+        fs.copyFileSync(req.body.filePath, targetPath);
+      } else if (typeof req.body?.fileName === 'string' && typeof req.body?.base64 === 'string') {
+        const safeName = path.basename(req.body.fileName).replace(/[^a-zA-Z0-9._-]/g, '_');
+        if (!safeName.toLowerCase().endsWith('.wld')) {
+          return res.status(400).json({ error: 'Only .wld files can be imported.' });
+        }
+        targetPath = path.join(worldsDir, safeName);
+        const buf = Buffer.from(req.body.base64, 'base64');
+        fs.writeFileSync(targetPath, buf);
+      } else {
+        return res.status(400).json({ error: 'Provide either a local filePath or fileName + base64 content.' });
+      }
+
+      const { meta } = parseTerrariaWorld(targetPath, { renderPng: false });
+      server.world.name = meta.name || path.basename(targetPath, '.wld');
+      server.world.maxTilesX = meta.maxTilesX;
+      server.world.maxTilesY = meta.maxTilesY;
+      server.world.difficulty = meta.gameMode;
+      server.world.hardmode = meta.hardmode;
+      server.install.worldFile = targetPath;
+      server.install.worldEvil = meta.crimson ? 'crimson' : 'corrupt';
+      server.addLog('info', 'World', `Imported real world "${server.world.name}" (${meta.maxTilesX}×${meta.maxTilesY}, seed: ${meta.seed}).`);
+      appStore.saveNow();
+      return res.json({ ok: true, meta });
+    } catch (err: any) {
+      return res.status(400).json({ error: `Failed to import world: ${err.message}` });
+    }
+  });
+
+  router.post('/servers/:id/world/select-wld', (req, res) => {
+    const server = appStore.servers.get(String(req.params.id));
+    if (!server) return res.status(404).json({ error: 'Server not found.' });
+    const fileName = path.basename(String(req.body?.fileName || ''));
+    const full = path.join(getServerDir(server.id), 'worlds', fileName);
+    if (!fs.existsSync(full)) return res.status(404).json({ error: 'World file not found.' });
+    try {
+      const { meta } = parseTerrariaWorld(full, { renderPng: false });
+      server.world.name = meta.name || path.basename(fileName, '.wld');
+      server.world.maxTilesX = meta.maxTilesX;
+      server.world.maxTilesY = meta.maxTilesY;
+      server.world.difficulty = meta.gameMode;
+      server.world.hardmode = meta.hardmode;
+      server.install.worldFile = full;
+      server.install.worldEvil = meta.crimson ? 'crimson' : 'corrupt';
+      server.addLog('info', 'World', `Switched active world to "${server.world.name}".`);
+      appStore.saveNow();
+      return res.json({ ok: true, meta });
+    } catch (err: any) {
+      return res.status(400).json({ error: err.message });
+    }
+  });
+
+  // --- Local ServerPlugins .dll scanner ---
+  router.get('/servers/:id/plugins/files', (req, res) => {
+    const server = appStore.servers.get(String(req.params.id));
+    if (!server) return res.status(404).json({ error: 'Server not found.' });
+    const pluginsDir = path.join(getServerDir(server.id), 'plugins');
+    fs.mkdirSync(pluginsDir, { recursive: true });
+    const files = fs
+      .readdirSync(pluginsDir)
+      .filter((f) => f.toLowerCase().endsWith('.dll'))
+      .map((f) => {
+        const st = fs.statSync(path.join(pluginsDir, f));
+        return { fileName: f, sizeBytes: st.size, modifiedAt: st.mtime.toISOString() };
+      });
+    res.json({ pluginsDir, files });
+  });
+
+  // --- Express 1-Click Quick-Start Setup ---
+  router.post('/servers/:id/quick-start', async (req, res) => {
+    const server = appStore.servers.get(String(req.params.id));
+    if (!server) return res.status(404).json({ error: 'Server not found.' });
+
+    const engine: ServerEngine = req.body?.engine === 'tmodloader' ? 'tmodloader' : 'tshock';
+    const presetId = req.body?.presetId ? String(req.body.presetId) : '';
+    const preset = presetId ? getPresetById(presetId) : undefined;
+    const worldName = String(req.body?.worldName || '').trim();
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const maxPlayers = Number.parseInt(String(req.body?.maxPlayers || '8'), 10) || 8;
+    const worldSize = ([1, 2, 3].includes(Number(req.body?.worldSize)) ? Number(req.body.worldSize) : preset?.worldSize ?? 2) as 1 | 2 | 3;
+    const difficulty = ([0, 1, 2, 3].includes(Number(req.body?.difficulty)) ? Number(req.body.difficulty) : preset?.difficulty ?? 1) as 0 | 1 | 2 | 3;
+    const autoLaunch = req.body?.autoLaunch !== false;
+
+    if (preset) server.applyPreset(preset);
+    server.engine = engine;
+    if (worldName) server.world.name = worldName;
+    server.settings.ServerPassword = password;
+    server.settings.MaxSlots = Math.min(255, Math.max(1, maxPlayers));
+    server.install.maxPlayers = server.settings.MaxSlots;
+    server.install.autoCreate = worldSize;
+    server.install.difficulty = difficulty;
+    server.world.difficulty = difficulty;
+    const dims = worldSize === 1 ? [4200, 1200] : worldSize === 2 ? [6400, 1800] : [8400, 2400];
+    server.world.maxTilesX = dims[0];
+    server.world.maxTilesY = dims[1];
+    appStore.saveNow();
+
+    const installed = Boolean(processManager.getEngineExecutable(engine));
+    if (installed) {
+      if (autoLaunch && !processManager.isRunning(server.id)) {
+        const startRes = processManager.start(server);
+        if (!startRes.ok) {
+          return res.status(409).json({ error: startRes.error, server: server.toDetail() });
+        }
+      }
+      return res.json({ status: 'launched', server: server.toDetail() });
+    }
+
+    // Engine missing — kick off install job and watch until finished to auto-launch!
+    try {
+      const { jobId, release } = await startServerEngineInstallOrUpdateJob(engine, appStore.listServers());
+      if (autoLaunch) {
+        const onUpdate = (jobsList: any[]) => {
+          const j = jobsList.find((x) => x.id === jobId);
+          if (!j || j.status === 'running') return;
+          jobManager.off('update', onUpdate);
+          if (j.status === 'done' && !processManager.isRunning(server.id)) {
+            processManager.start(server);
+          }
+        };
+        jobManager.on('update', onUpdate);
+      }
+      return res.status(202).json({ status: 'installing', jobId, release, server: server.toDetail() });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message });
+    }
   });
 
   return router;

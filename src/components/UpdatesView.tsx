@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { DesktopSettings, JobState, SystemInfo, UpdateStatusResponse } from '../types';
 import { apiFetch, formatBytes, formatShortDate, openExternalUrl } from '../lib/api';
+import BrowserAccessPanel from './BrowserAccessPanel';
 
 interface UpdatesViewProps {
   updates: UpdateStatusResponse | null;
@@ -476,6 +477,9 @@ export default function UpdatesView({
           )}
         </section>
       </div>
+
+      {/* Browser Access (LAN / Phone Control Panel) */}
+      <BrowserAccessPanel onNotify={onNotify} />
     </div>
   );
 }

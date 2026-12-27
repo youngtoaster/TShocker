@@ -29,6 +29,9 @@ function readDesktopSettings() {
         minimizeToTray: parsed.minimizeToTray !== false,
         startWithWindows: Boolean(parsed.startWithWindows),
         autoCheckUpdates: parsed.autoCheckUpdates !== false,
+        browserAccessEnabled: Boolean(parsed.browserAccessEnabled),
+        browserAccessPort: Number(parsed.browserAccessPort) || 47821,
+        browserAccessPasscode: String(parsed.browserAccessPasscode || ''),
       };
     }
   } catch {}
@@ -36,6 +39,9 @@ function readDesktopSettings() {
     minimizeToTray: true,
     startWithWindows: false,
     autoCheckUpdates: true,
+    browserAccessEnabled: false,
+    browserAccessPort: 47821,
+    browserAccessPasscode: '',
   };
 }
 
@@ -77,6 +83,12 @@ function updateTrayMenu() {
     { label: trayStatusText, enabled: false },
     { type: 'separator' },
     { label: 'Open TShocker', click: () => showMainWindow() },
+    {
+      label: 'Open Console in Browser',
+      click: () => {
+        if (serverUrl) shell.openExternal(serverUrl);
+      },
+    },
     {
       label: 'Check for Updates',
       click: () => {
@@ -188,20 +200,29 @@ function createMainWindow() {
 
 async function startBackend() {
   fs.mkdirSync(userDataRoot, { recursive: true });
+  const settings = readDesktopSettings();
+  const bindHost = settings.browserAccessEnabled ? '0.0.0.0' : '127.0.0.1';
+  const bindPort = settings.browserAccessPort || 47821;
+
   process.env.TSHOCKER_DATA_DIR = userDataRoot;
   process.env.TSHOCKER_DESKTOP = '1';
   process.env.NODE_ENV = 'production';
+  process.env.TSHOCKER_ACTIVE_HOST = bindHost;
+  if (settings.browserAccessPasscode) {
+    process.env.TSHOCK_STUDIO_PASSCODE = settings.browserAccessPasscode;
+  }
 
   const bundlePath = path.join(__dirname, '..', 'dist-server', 'server.cjs');
   const distDir = path.join(__dirname, '..', 'dist');
   const backend = require(bundlePath);
   embeddedServer = await backend.startEmbeddedServer({
-    host: '127.0.0.1',
-    port: 47821,
+    host: bindHost,
+    port: bindPort,
     distDir,
     isDesktop: true,
   });
-  serverUrl = embeddedServer.url;
+  process.env.TSHOCKER_ACTIVE_PORT = String(embeddedServer.port);
+  serverUrl = `http://127.0.0.1:${embeddedServer.port}`;
 }
 
 async function shutdownCleanly() {
@@ -241,6 +262,20 @@ ipcMain.handle('tshocker:pick-files', async (_evt, opts) => {
     filters: opts?.filters || [{ name: 'tModLoader Mods', extensions: ['tmod'] }],
   });
   return res.canceled ? [] : res.filePaths;
+});
+
+ipcMain.handle('tshocker:open-browser', () => {
+  if (serverUrl) return shell.openExternal(serverUrl);
+  return false;
+});
+
+ipcMain.handle('tshocker:relaunch-app', () => {
+  isQuitting = true;
+  shutdownCleanly().finally(() => {
+    app.relaunch();
+    app.quit();
+  });
+  return true;
 });
 
 ipcMain.handle('tshocker:set-tray-status', (_evt, text) => {

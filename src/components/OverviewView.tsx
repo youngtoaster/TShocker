@@ -1,11 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Play,
   Square,
   RotateCcw,
   Save,
-  Download,
-  Terminal,
   Send,
   ArrowRight,
   Flame,
@@ -15,9 +13,16 @@ import {
   Link2,
   Package,
   ArrowUpCircle,
+  Copy,
+  Check,
+  Globe,
+  Zap,
+  ExternalLink,
+  Gamepad2,
+  Download,
 } from 'lucide-react';
-import type { NavTab, ServerDetail, UpdateStatusResponse } from '../types';
-import { apiFetch, formatWorldTime } from '../lib/api';
+import type { NavTab, NetworkInfo, ParsedWorldMeta, ServerDetail, ServerEngine, UpdateStatusResponse } from '../types';
+import { apiFetch, copyToClipboard, formatWorldTime, openExternalUrl } from '../lib/api';
 import heroDay from '../assets/images/terraria_hero_day_1798339745746.jpg';
 import heroNight from '../assets/images/terraria_hero_night_1798339745834.jpg';
 
@@ -42,6 +47,44 @@ export default function OverviewView({
 }: OverviewViewProps) {
   const [broadcastMsg, setBroadcastMsg] = useState('');
   const [busy, setBusy] = useState(false);
+  const [netInfo, setNetInfo] = useState<NetworkInfo | null>(null);
+  const [parsedWorld, setParsedWorld] = useState<ParsedWorldMeta | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Express Quick-Start Setup state
+  const [showQuickSetup, setShowQuickSetup] = useState(false);
+  const [qsEngine, setQsEngine] = useState<ServerEngine>(server.engine);
+  const [qsWorldName, setQsWorldName] = useState(server.world.name);
+  const [qsSize, setQsSize] = useState<'1' | '2' | '3'>('2');
+  const [qsDiff, setQsDiff] = useState<'0' | '1' | '2' | '3'>('1');
+  const [qsMaxPlayers, setQsMaxPlayers] = useState(String(server.settings.MaxSlots || 8));
+  const [qsPassword, setQsPassword] = useState(server.settings.ServerPassword || '');
+  const [qsBusy, setQsBusy] = useState(false);
+
+  useEffect(() => {
+    setQsEngine(server.engine);
+    setQsWorldName(server.world.name);
+    apiFetch<NetworkInfo>('/api/network/info').then(setNetInfo).catch(() => {});
+    apiFetch<{ available: boolean; meta: ParsedWorldMeta | null }>(`/api/servers/${server.id}/world/parsed`)
+      .then((res) => setParsedWorld(res.available ? res.meta : null))
+      .catch(() => setParsedWorld(null));
+  }, [server.id, server.engine, server.world.name]);
+
+  const engineState = server.engine === 'tmodloader' ? updates?.engines.tmodloader : updates?.engines.tshock;
+  const engineLabel = server.engine === 'tmodloader' ? 'tModLoader' : 'TShock';
+  const difficultyLabel = ['Classic', 'Expert', 'Master', 'Journey'][parsedWorld?.gameMode ?? server.world.difficulty] || 'Classic';
+  const recentLogs = server.logs.slice(-8).reverse();
+  const defeatedBosses = parsedWorld ? parsedWorld.bosses.filter((b) => b.defeated).length : 0;
+
+  const localJoinAddr = `127.0.0.1:${server.port}`;
+  const lanJoinAddr = netInfo?.primaryLanIp ? `${netInfo.primaryLanIp}:${server.port}` : null;
+
+  const copy = async (text: string, key: string) => {
+    await copyToClipboard(text);
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(null), 1500);
+    onNotify(`Copied ${text}`);
+  };
 
   const runPower = async (action: 'start' | 'stop' | 'restart' | 'reload') => {
     setBusy(true);
@@ -75,19 +118,33 @@ export default function OverviewView({
     }
   };
 
-  const handleSyncRemote = async () => {
-    setBusy(true);
+  const handleQuickStart = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setQsBusy(true);
     try {
-      const res = await apiFetch<{ ok: boolean; syncedSections: string[] }>(
-        `/api/servers/${server.id}/remote-sync`,
-        { method: 'POST' }
+      const res = await apiFetch<{ status: string }>(`/api/servers/${server.id}/quick-start`, {
+        method: 'POST',
+        body: JSON.stringify({
+          engine: qsEngine,
+          worldName: qsWorldName.trim() || server.world.name,
+          worldSize: Number(qsSize),
+          difficulty: Number(qsDiff),
+          maxPlayers: Number(qsMaxPlayers) || 8,
+          password: qsPassword,
+          autoLaunch: true,
+        }),
+      });
+      setShowQuickSetup(false);
+      onNotify(
+        res.status === 'launched'
+          ? 'Server launched and ready to join.'
+          : `Installing ${qsEngine === 'tmodloader' ? 'tModLoader' : 'TShock'} — server will launch automatically when done.`
       );
-      onNotify(`Synced live server (${res.syncedSections.join(', ')}).`);
       onRefresh();
     } catch (err: any) {
       onNotify(err.message, 'error');
     } finally {
-      setBusy(false);
+      setQsBusy(false);
     }
   };
 
@@ -101,7 +158,7 @@ export default function OverviewView({
         body: JSON.stringify({ message: broadcastMsg.trim(), sender: 'Admin' }),
       });
       setBroadcastMsg('');
-      onNotify(server.mode === 'remote' ? 'Broadcast sent to live server.' : 'Broadcast sent to server log.');
+      onNotify('Broadcast sent.');
       onRefresh();
     } catch (err: any) {
       onNotify(err.message, 'error');
@@ -110,18 +167,13 @@ export default function OverviewView({
     }
   };
 
-  const difficultyLabel = ['Classic', 'Expert', 'Master', 'Journey'][server.world.difficulty] || 'Classic';
-  const recentLogs = server.logs.slice(-8).reverse();
-  const engineState = server.engine === 'tmodloader' ? updates?.engines.tmodloader : updates?.engines.tshock;
-  const engineLabel = server.engine === 'tmodloader' ? 'tModLoader' : 'TShock';
-
-  const handleSwitchEngine = async (next: 'tshock' | 'tmodloader') => {
+  const handleSwitchEngine = async (next: ServerEngine) => {
     try {
       await apiFetch(`/api/servers/${server.id}/engine`, {
         method: 'PUT',
         body: JSON.stringify({ engine: next }),
       });
-      onNotify(`Switched realm engine to ${next === 'tmodloader' ? 'tModLoader' : 'TShock'}.`);
+      onNotify(`Switched engine to ${next === 'tmodloader' ? 'tModLoader' : 'TShock'}.`);
       onRefresh();
     } catch (err: any) {
       onNotify(err.message, 'error');
@@ -134,23 +186,22 @@ export default function OverviewView({
         method: 'POST',
         body: JSON.stringify({ engine: server.engine }),
       });
-      onNotify(`Started ${engineLabel} install/update. Watch progress below.`);
+      onNotify(`Started ${engineLabel} download. Watch progress below.`);
     } catch (err: any) {
       onNotify(err.message, 'error');
     }
   };
 
-  // Dynamic biome tint overlay for active Terraria events
   const bannerOverlay = server.world.bloodMoon
     ? 'from-[#2a070f]/92 via-[#52101f]/65 to-[#2a070f]/35'
     : server.world.eclipse
     ? 'from-[#181108]/92 via-[#3c270f]/65 to-[#181108]/35'
-    : 'from-[#0c141c]/90 via-[#0c141c]/55 to-[#0c141c]/20';
+    : 'from-[#0d1117]/92 via-[#0d1117]/58 to-[#0d1117]/25';
 
   return (
     <div className="space-y-6">
-      {/* Terraria Landscape Hero Banner */}
-      <section className="relative rounded-2xl overflow-hidden border border-[#d5cebd] dark:border-[#2a3b4e] shadow-md">
+      {/* Hero Banner */}
+      <section className="relative rounded-2xl overflow-hidden border border-[#d6d0c4] dark:border-white/10">
         <img
           src={dark || !server.world.dayTime ? heroNight : heroDay}
           alt="Terraria realm banner"
@@ -180,58 +231,54 @@ export default function OverviewView({
                   : 'Stopped'}
               </span>
               {server.pid && <span className="text-slate-300">PID {server.pid}</span>}
-              {server.world.bloodMoon && <span className="text-rose-300">Blood Moon</span>}
-              {server.world.eclipse && <span className="text-amber-300">Solar Eclipse</span>}
             </div>
-            <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-white drop-shadow-xs">
+            <h1 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-white">
               {server.name}
             </h1>
             <p className="mt-2 text-sm text-slate-200 tabular-nums">
-              {server.worldName} · {difficultyLabel} · Port {server.port} · REST {server.restPort} · Uptime {server.uptime}
+              {parsedWorld?.name || server.worldName} · {difficultyLabel} · Port {server.port} · Uptime {server.uptime}
             </p>
             {server.mode === 'remote' && server.remoteUrl && (
               <p className="mt-1 text-xs font-mono text-sky-200 inline-flex items-center gap-1.5">
                 <Link2 className="w-3.5 h-3.5" />
                 {server.remoteUrl}
-                {server.remoteLastSyncAt ? ` · synced ${new Date(server.remoteLastSyncAt).toLocaleTimeString()}` : ''}
               </p>
             )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {server.mode === 'remote' && (
-              <button
-                onClick={handleSyncRemote}
-                disabled={busy}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-sky-600/90 hover:bg-sky-500 text-white border border-sky-400/40 backdrop-blur-sm transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-                Sync Live
-              </button>
-            )}
             {server.status === 'stopped' && server.mode !== 'remote' ? (
-              <button
-                onClick={() => runPower('start')}
-                disabled={busy}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white terraria-btn-primary transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
-              >
-                <Play className="w-3.5 h-3.5" />
-                Start Server
-              </button>
+              <>
+                <button
+                  onClick={() => runPower('start')}
+                  disabled={busy}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  Start server
+                </button>
+                <button
+                  onClick={() => setShowQuickSetup(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-black/50 hover:bg-black/75 text-white border border-white/25 backdrop-blur-sm whitespace-nowrap cursor-pointer"
+                >
+                  <Zap className="w-3.5 h-3.5 text-amber-300" />
+                  Express setup
+                </button>
+              </>
             ) : (
               <button
                 onClick={() => runPower('stop')}
                 disabled={busy}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-black/50 hover:bg-rose-700/80 text-white border border-white/25 backdrop-blur-sm transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg bg-black/55 hover:bg-rose-700/85 text-white border border-white/25 backdrop-blur-sm transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
               >
                 <Square className="w-3.5 h-3.5" />
-                Stop
+                Stop server
               </button>
             )}
             <button
               onClick={() => runPower('restart')}
               disabled={busy}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-black/45 hover:bg-black/70 text-white border border-white/25 backdrop-blur-sm transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-black/45 hover:bg-black/70 text-white border border-white/25 backdrop-blur-sm transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               Restart
@@ -239,27 +286,42 @@ export default function OverviewView({
             <button
               onClick={() => runWorldAction('save', 'World saved.')}
               disabled={busy}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-amber-600/90 hover:bg-amber-500 text-white border border-amber-400/40 backdrop-blur-sm transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-amber-600/90 hover:bg-amber-500 text-white border border-amber-400/40 backdrop-blur-sm transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
             >
               <Save className="w-3.5 h-3.5" />
-              Save World
+              Save world
             </button>
           </div>
         </div>
       </section>
 
+      {/* Engine Missing Banner — 1-click Express Setup */}
       {engineState && !engineState.installedOnDisk && server.mode !== 'remote' && (
-        <div className="rounded-xl border border-amber-500/35 bg-amber-50 dark:bg-amber-500/10 px-4 py-3 text-xs text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-3">
-          <span>
-            <strong>{engineLabel}</strong> dedicated server binaries are not installed yet. Install it directly inside TShocker with live progress and zero popup terminals.
-          </span>
-          <button
-            onClick={handleInstallOrUpdateEngine}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-medium bg-emerald-700 hover:bg-emerald-600 text-white cursor-pointer whitespace-nowrap"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Install {engineLabel}
-          </button>
+        <div className="rounded-xl border border-amber-500/35 bg-amber-50 dark:bg-amber-500/10 px-5 py-4 flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-0.5">
+            <p className="text-sm font-medium text-amber-950 dark:text-amber-200">
+              Get your server running in one click
+            </p>
+            <p className="text-xs text-amber-900/80 dark:text-amber-200/80">
+              {engineLabel} is not installed yet. Express setup installs .NET 9 (if needed), grabs the latest {engineLabel} release, configures your world, and launches automatically.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              onClick={() => setShowQuickSetup(true)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white cursor-pointer"
+            >
+              <Zap className="w-3.5 h-3.5" />
+              Express setup &amp; launch
+            </button>
+            <button
+              onClick={handleInstallOrUpdateEngine}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-amber-500/40 text-amber-900 dark:text-amber-200 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Install only
+            </button>
+          </div>
         </div>
       )}
 
@@ -279,73 +341,152 @@ export default function OverviewView({
         </div>
       )}
 
-      {server.mode === 'remote' && server.remoteLastError && (
-        <div className="rounded-xl border border-rose-500/40 bg-rose-50 dark:bg-rose-950/35 px-4 py-3 text-xs text-rose-800 dark:text-rose-200 flex items-center justify-between gap-3">
-          <span>Live server sync warning: {server.remoteLastError}</span>
-          <button onClick={() => onNavigate('install')} className="font-semibold underline shrink-0 cursor-pointer">
-            Check connection
+      {/* Join Addresses & Browser Access Strip */}
+      <div className="grid grid-cols-1 md:grid-cols-3 rounded-xl border border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7] dark:bg-[#131922] divide-y md:divide-y-0 md:divide-x divide-[#d6d0c4] dark:divide-white/10">
+        <div className="p-4 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-xs text-[#586058] dark:text-[#8b98a9]">Join (this PC)</p>
+            <p className="font-mono text-sm font-medium text-[#151b17] dark:text-[#e8edf3] truncate">{localJoinAddr}</p>
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              onClick={() => copy(localJoinAddr, 'join-local')}
+              className="p-2 rounded-md border border-[#d6d0c4] dark:border-white/10 hover:bg-[#eae6dd] dark:hover:bg-white/5 cursor-pointer"
+              title="Copy address"
+            >
+              {copiedKey === 'join-local' ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+            </button>
+            <button
+              onClick={() => openExternalUrl('steam://rungameid/105600')}
+              className="p-2 rounded-md border border-[#d6d0c4] dark:border-white/10 hover:bg-[#eae6dd] dark:hover:bg-white/5 cursor-pointer"
+              title="Launch Terraria via Steam"
+            >
+              <Gamepad2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+            </button>
+          </div>
+        </div>
+
+        <div className="p-4 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-xs text-[#586058] dark:text-[#8b98a9]">Join (friends on LAN)</p>
+            <p className="font-mono text-sm font-medium text-[#151b17] dark:text-[#e8edf3] truncate">
+              {lanJoinAddr || 'Not detected'}
+            </p>
+          </div>
+          {lanJoinAddr && (
+            <button
+              onClick={() => copy(lanJoinAddr, 'join-lan')}
+              className="p-2 rounded-md border border-[#d6d0c4] dark:border-white/10 hover:bg-[#eae6dd] dark:hover:bg-white/5 cursor-pointer shrink-0"
+              title="Copy LAN address"
+            >
+              {copiedKey === 'join-lan' ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+            </button>
+          )}
+        </div>
+
+        <div className="p-4 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-xs text-[#586058] dark:text-[#8b98a9] inline-flex items-center gap-1">
+              <Globe className="w-3 h-3" /> Browser console
+            </p>
+            <p className="font-mono text-sm font-medium text-[#151b17] dark:text-[#e8edf3] truncate">
+              {netInfo?.browserAccessActive && netInfo.lanBrowserUrl
+                ? netInfo.lanBrowserUrl
+                : netInfo?.localBrowserUrl || 'http://127.0.0.1:47821'}
+            </p>
+          </div>
+          <button
+            onClick={() => {
+              if (window.tshockerDesktop?.openBrowser) window.tshockerDesktop.openBrowser();
+              else openExternalUrl(netInfo?.localBrowserUrl || 'http://127.0.0.1:47821');
+            }}
+            className="p-2 rounded-md border border-[#d6d0c4] dark:border-white/10 hover:bg-[#eae6dd] dark:hover:bg-white/5 cursor-pointer shrink-0"
+            title="Open console in web browser"
+          >
+            <ExternalLink className="w-3.5 h-3.5 text-sky-500" />
           </button>
         </div>
-      )}
+      </div>
 
-      {/* Flat 4-column summary strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border border-[#d5cebd] dark:border-[#253344] rounded-xl bg-[#fffdf8] dark:bg-[#131c26] divide-y sm:divide-y-0 sm:divide-x divide-[#d5cebd] dark:divide-[#253344] terraria-panel">
+      {/* 4-column telemetry strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] divide-y sm:divide-y-0 sm:divide-x divide-[#d6d0c4] dark:divide-white/10">
         <div className="p-5">
-          <p className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">Active world</p>
-          <p className="mt-1.5 font-display text-xl font-bold text-[#1c241d] dark:text-[#e6edf3] truncate">
-            {server.worldName}
+          <p className="text-xs text-[#586058] dark:text-[#8b98a9]">Active world</p>
+          <p className="mt-1.5 font-display text-xl font-semibold text-[#151b17] dark:text-[#e8edf3] truncate">
+            {parsedWorld?.name || server.worldName}
           </p>
-          <p className="mt-1 text-xs text-[#586153] dark:text-[#8ea0b5] tabular-nums">
-            {server.worldSize} · {difficultyLabel} · {formatWorldTime(server.world.time, server.world.dayTime)}
+          <p className="mt-1 text-xs text-[#586058] dark:text-[#8b98a9] tabular-nums">
+            {parsedWorld ? `${parsedWorld.maxTilesX}×${parsedWorld.maxTilesY}` : server.worldSize} · {formatWorldTime(server.world.time, server.world.dayTime)}
           </p>
         </div>
 
         <div className="p-5">
-          <p className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">Players online</p>
-          <p className="mt-1.5 font-display text-xl font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+          <p className="text-xs text-[#586058] dark:text-[#8b98a9]">Players online</p>
+          <p className="mt-1.5 font-display text-xl font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
             {server.playerCount} / {server.maxPlayers}
           </p>
-          <p className="mt-1 text-xs text-[#586153] dark:text-[#8ea0b5] tabular-nums">
+          <p className="mt-1 text-xs text-[#586058] dark:text-[#8b98a9] tabular-nums">
             {server.userCount} accounts · {server.banCount} bans
           </p>
         </div>
 
         <div className="p-5">
-          <p className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">Access &amp; plugins</p>
-          <p className="mt-1.5 font-display text-xl font-bold text-sky-700 dark:text-sky-400 tabular-nums">
-            {server.groups.length} groups
+          <p className="text-xs text-[#586058] dark:text-[#8b98a9]">Boss progression</p>
+          <p className="mt-1.5 font-display text-xl font-semibold text-sky-700 dark:text-sky-400 tabular-nums">
+            {parsedWorld ? `${defeatedBosses} / ${parsedWorld.bosses.length}` : 'Pending'}
           </p>
-          <p className="mt-1 text-xs text-[#586153] dark:text-[#8ea0b5] tabular-nums">
-            {server.plugins.length} plugins · {server.tokens.length} tokens
+          <p className="mt-1 text-xs text-[#586058] dark:text-[#8b98a9]">
+            {parsedWorld ? (parsedWorld.hardmode ? 'Hardmode active' : 'Pre-Hardmode') : 'No .wld loaded yet'}
           </p>
         </div>
 
         <div className="p-5">
-          <p className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">Deployment target</p>
-          <p className="mt-1.5 font-display text-xl font-bold text-amber-700 dark:text-amber-400 capitalize">
-            {server.install.deployMode} · {server.install.platform}
+          <p className="text-xs text-[#586058] dark:text-[#8b98a9]">Server engine</p>
+          <p className="mt-1.5 font-display text-xl font-semibold text-amber-700 dark:text-amber-400">
+            {engineLabel}
           </p>
-          <p className="mt-1 text-xs text-[#586153] dark:text-[#8ea0b5] tabular-nums">
-            {server.install.arch} · .NET {server.install.dotnetVersion}
+          <p className="mt-1 text-xs font-mono text-[#586058] dark:text-[#8b98a9] tabular-nums">
+            {engineState?.installedOnDisk ? `v${engineState.installedVersion || server.tshockVersion}` : 'Not installed'}
           </p>
         </div>
       </div>
 
       {/* Main 2-column content area */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Left: Broadcast + Recent Activity */}
         <div className="lg:col-span-2 space-y-6">
-          <section className="border border-[#d5cebd] dark:border-[#253344] rounded-xl bg-[#fffdf8] dark:bg-[#131c26] p-5 terraria-panel">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-base font-semibold text-[#1c241d] dark:text-[#e6edf3]">
-                Server broadcast
-              </h2>
+          {/* Real World Map Preview Card */}
+          {parsedWorld && (
+            <button
+              onClick={() => onNavigate('world')}
+              className="w-full text-left rounded-xl border border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7] dark:bg-[#131922] overflow-hidden cursor-pointer group"
+            >
+              <div className="px-5 py-3 border-b border-[#d6d0c4] dark:border-white/10 flex items-center justify-between">
+                <span className="text-sm font-semibold text-[#151b17] dark:text-[#e8edf3]">
+                  Live world map — {parsedWorld.name}
+                </span>
+                <span className="inline-flex items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400">
+                  Open map <ArrowRight className="w-3.5 h-3.5" />
+                </span>
+              </div>
+              <div className="bg-[#090d12]">
+                <img
+                  src={`/api/servers/${server.id}/world/map-image?w=920&h=240&v=${parsedWorld.modifiedAt}`}
+                  alt={`Preview of ${parsedWorld.name}`}
+                  className="w-full h-44 object-cover block"
+                />
+              </div>
+            </button>
+          )}
+
+          {/* Broadcast */}
+          <section className="border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] p-5">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="text-sm font-semibold text-[#151b17] dark:text-[#e8edf3]">Server broadcast</h2>
               <button
                 onClick={() => onNavigate('console')}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
               >
-                Open console
-                <ArrowRight className="w-3.5 h-3.5" />
+                Open console <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </div>
             <form onSubmit={handleBroadcast} className="flex flex-col sm:flex-row gap-2">
@@ -353,44 +494,41 @@ export default function OverviewView({
                 type="text"
                 value={broadcastMsg}
                 onChange={(e) => setBroadcastMsg(e.target.value)}
-                placeholder="Send a message to all connected players..."
-                className="flex-1 px-3.5 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3] placeholder:text-[#586153]/70 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                placeholder="Send an announcement to all connected players"
+                className="flex-1 px-3.5 py-2 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117]"
               />
               <button
                 type="submit"
                 disabled={busy || !broadcastMsg.trim()}
-                className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold rounded-lg bg-emerald-700 hover:bg-emerald-600 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white transition-colors terraria-btn-primary whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium rounded-lg bg-emerald-700 hover:bg-emerald-600 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white cursor-pointer disabled:opacity-50"
               >
                 <Send className="w-4 h-4" />
-                Broadcast
+                Send
               </button>
             </form>
           </section>
 
-          <section className="border border-[#d5cebd] dark:border-[#253344] rounded-xl bg-[#fffdf8] dark:bg-[#131c26] overflow-hidden terraria-panel">
-            <div className="px-5 py-4 border-b border-[#d5cebd] dark:border-[#253344] flex items-center justify-between">
-              <h2 className="text-base font-semibold text-[#1c241d] dark:text-[#e6edf3]">
-                Recent realm log
-              </h2>
-              <span className="text-xs text-[#586153] dark:text-[#8ea0b5] tabular-nums">
-                {server.logs.length} total entries
-              </span>
+          {/* Recent log */}
+          <section className="border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#d6d0c4] dark:border-white/10 flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-[#151b17] dark:text-[#e8edf3]">Recent server log</h2>
+              <span className="text-xs font-mono text-[#586058] dark:text-[#8b98a9] tabular-nums">{server.logs.length} entries</span>
             </div>
             {recentLogs.length === 0 ? (
-              <div className="p-8 text-center text-sm text-[#586153] dark:text-[#8ea0b5]">
-                No log entries yet. Run a command or save the world to generate output.
+              <div className="p-8 text-center text-sm text-[#586058] dark:text-[#8b98a9]">
+                No log entries yet. Start the server or run a command to view output.
               </div>
             ) : (
-              <div className="divide-y divide-[#ebe6da] dark:divide-[#1e2a38]">
+              <div className="divide-y divide-[#eae6dd] dark:divide-white/8">
                 {recentLogs.map((log) => (
-                  <div key={log.id} className="px-5 py-3 flex items-baseline gap-4 text-xs">
-                    <span className="font-mono text-[#586153] dark:text-[#6f839a] tabular-nums shrink-0">
+                  <div key={log.id} className="px-5 py-2.5 flex items-baseline gap-4 text-xs">
+                    <span className="font-mono text-[#586058] dark:text-[#6f7e91] tabular-nums shrink-0">
                       {new Date(log.timestamp).toLocaleTimeString()}
                     </span>
-                    <span className="font-semibold text-emerald-700 dark:text-emerald-400 w-20 shrink-0 truncate">
+                    <span className="font-medium text-emerald-700 dark:text-emerald-400 w-20 shrink-0 truncate">
                       {log.source}
                     </span>
-                    <span className="font-mono text-[#1c241d] dark:text-[#d5e0ec] break-words min-w-0">
+                    <span className="font-mono text-[#151b17] dark:text-[#c7d1de] break-words min-w-0">
                       {log.message}
                     </span>
                   </div>
@@ -400,74 +538,52 @@ export default function OverviewView({
           </section>
         </div>
 
-        {/* Right: Quick World Actions & Install Shortcut */}
+        {/* Right Column */}
         <div className="space-y-6">
-          <section className="border border-[#d5cebd] dark:border-[#253344] rounded-xl bg-[#fffdf8] dark:bg-[#131c26] p-5 space-y-4 terraria-panel">
-            <h2 className="text-base font-semibold text-[#1c241d] dark:text-[#e6edf3]">
-              Quick world events
-            </h2>
+          <section className="border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] p-5 space-y-3">
+            <h2 className="text-sm font-semibold text-[#151b17] dark:text-[#e8edf3]">Quick world events</h2>
             <div className="grid grid-cols-1 gap-2">
               <button
                 onClick={() => runWorldAction('bloodmoon', server.world.bloodMoon ? 'Blood Moon disabled.' : 'Blood Moon enabled.')}
                 disabled={busy}
-                className="flex items-center justify-between px-3.5 py-2.5 text-sm rounded-lg border border-[#d5cebd] dark:border-[#253344] hover:bg-[#ebe6da]/60 dark:hover:bg-[#1a2634] transition-colors text-[#1c241d] dark:text-[#e6edf3] cursor-pointer"
+                className="flex items-center justify-between px-3.5 py-2 text-xs rounded-lg border border-[#d6d0c4] dark:border-white/10 hover:bg-[#eae6dd] dark:hover:bg-white/5 cursor-pointer"
               >
-                <span className="inline-flex items-center gap-2.5">
-                  <Moon className="w-4 h-4 text-rose-500" />
-                  Blood Moon
-                </span>
-                <span className={`text-xs font-semibold ${server.world.bloodMoon ? 'text-rose-600 dark:text-rose-400' : 'text-[#586153] dark:text-[#8ea0b5]'}`}>
-                  {server.world.bloodMoon ? 'Active' : 'Off'}
-                </span>
+                <span className="inline-flex items-center gap-2"><Moon className="w-4 h-4 text-rose-500" /> Blood Moon</span>
+                <span className="font-mono text-[#586058] dark:text-[#8b98a9]">{server.world.bloodMoon ? 'Active' : 'Off'}</span>
               </button>
               <button
-                onClick={() => runWorldAction('meteor', 'Meteor spawned.')}
+                onClick={() => runWorldAction('meteor', 'Meteor dropped.')}
                 disabled={busy}
-                className="flex items-center justify-between px-3.5 py-2.5 text-sm rounded-lg border border-[#d5cebd] dark:border-[#253344] hover:bg-[#ebe6da]/60 dark:hover:bg-[#1a2634] transition-colors text-[#1c241d] dark:text-[#e6edf3] cursor-pointer"
+                className="flex items-center justify-between px-3.5 py-2 text-xs rounded-lg border border-[#d6d0c4] dark:border-white/10 hover:bg-[#eae6dd] dark:hover:bg-white/5 cursor-pointer"
               >
-                <span className="inline-flex items-center gap-2.5">
-                  <Flame className="w-4 h-4 text-amber-500" />
-                  Drop Meteor
-                </span>
-                <span className="text-xs text-[#586153] dark:text-[#8ea0b5] tabular-nums">
-                  {server.world.meteorsDropped} dropped
-                </span>
+                <span className="inline-flex items-center gap-2"><Flame className="w-4 h-4 text-amber-500" /> Drop meteor</span>
+                <span className="font-mono text-[#586058] dark:text-[#8b98a9] tabular-nums">{server.world.meteorsDropped}</span>
               </button>
               <button
                 onClick={() => runWorldAction('butcher', 'Hostile NPCs cleared.')}
                 disabled={busy}
-                className="flex items-center justify-between px-3.5 py-2.5 text-sm rounded-lg border border-[#d5cebd] dark:border-[#253344] hover:bg-[#ebe6da]/60 dark:hover:bg-[#1a2634] transition-colors text-[#1c241d] dark:text-[#e6edf3] cursor-pointer"
+                className="flex items-center justify-between px-3.5 py-2 text-xs rounded-lg border border-[#d6d0c4] dark:border-white/10 hover:bg-[#eae6dd] dark:hover:bg-white/5 cursor-pointer"
               >
-                <span className="inline-flex items-center gap-2.5">
-                  <Skull className="w-4 h-4 text-purple-500" />
-                  Butcher NPCs
-                </span>
-                <span className="text-xs text-[#586153] dark:text-[#8ea0b5]">Run</span>
+                <span className="inline-flex items-center gap-2"><Skull className="w-4 h-4 text-purple-500" /> Butcher NPCs</span>
+                <span className="text-[#586058] dark:text-[#8b98a9]">Run</span>
               </button>
               <button
                 onClick={() => runWorldAction('backup', 'Backup created.')}
                 disabled={busy}
-                className="flex items-center justify-between px-3.5 py-2.5 text-sm rounded-lg border border-[#d5cebd] dark:border-[#253344] hover:bg-[#ebe6da]/60 dark:hover:bg-[#1a2634] transition-colors text-[#1c241d] dark:text-[#e6edf3] cursor-pointer"
+                className="flex items-center justify-between px-3.5 py-2 text-xs rounded-lg border border-[#d6d0c4] dark:border-white/10 hover:bg-[#eae6dd] dark:hover:bg-white/5 cursor-pointer"
               >
-                <span className="inline-flex items-center gap-2.5">
-                  <Save className="w-4 h-4 text-emerald-500" />
-                  Create Backup
-                </span>
-                <span className="text-xs text-[#586153] dark:text-[#8ea0b5] tabular-nums">
-                  {server.backups.length} saved
-                </span>
+                <span className="inline-flex items-center gap-2"><Save className="w-4 h-4 text-emerald-500" /> Create backup</span>
+                <span className="font-mono text-[#586058] dark:text-[#8b98a9] tabular-nums">{server.backups.length}</span>
               </button>
             </div>
           </section>
 
-          <section className="border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] p-5 space-y-3 terraria-panel">
-            <h2 className="text-base font-semibold text-[#151b17] dark:text-[#e8edf3]">
-              Server engine &amp; mods
-            </h2>
+          <section className="border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] p-5 space-y-3">
+            <h2 className="text-sm font-semibold text-[#151b17] dark:text-[#e8edf3]">Engine &amp; shortcuts</h2>
             <div className="grid grid-cols-2 gap-2">
               <button
                 onClick={() => handleSwitchEngine('tshock')}
-                className={`px-3 py-2 text-xs font-medium rounded-lg border cursor-pointer transition-colors ${
+                className={`px-3 py-2 text-xs font-medium rounded-lg border cursor-pointer ${
                   server.engine === 'tshock'
                     ? 'border-emerald-600 bg-emerald-600/12 text-emerald-700 dark:text-emerald-300'
                     : 'border-[#d6d0c4] dark:border-white/10 text-[#586058] dark:text-[#8b98a9]'
@@ -477,7 +593,7 @@ export default function OverviewView({
               </button>
               <button
                 onClick={() => handleSwitchEngine('tmodloader')}
-                className={`px-3 py-2 text-xs font-medium rounded-lg border cursor-pointer transition-colors ${
+                className={`px-3 py-2 text-xs font-medium rounded-lg border cursor-pointer ${
                   server.engine === 'tmodloader'
                     ? 'border-emerald-600 bg-emerald-600/12 text-emerald-700 dark:text-emerald-300'
                     : 'border-[#d6d0c4] dark:border-white/10 text-[#586058] dark:text-[#8b98a9]'
@@ -489,29 +605,123 @@ export default function OverviewView({
             <div className="flex flex-col gap-2 pt-1">
               <button
                 onClick={() => onNavigate('modpacks')}
-                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium rounded-lg bg-emerald-700 hover:bg-emerald-600 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white transition-colors terraria-btn-primary cursor-pointer"
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium rounded-lg bg-emerald-700 hover:bg-emerald-600 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white cursor-pointer"
               >
-                <Package className="w-4 h-4" />
+                <Package className="w-3.5 h-3.5" />
                 Browse modpacks
               </button>
               <button
                 onClick={() => onNavigate('updates')}
-                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium rounded-lg border border-[#d6d0c4] dark:border-white/10 text-[#151b17] dark:text-[#e8edf3] hover:bg-[#eae6dd]/60 dark:hover:bg-white/5 transition-colors cursor-pointer"
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border border-[#d6d0c4] dark:border-white/10 hover:bg-[#eae6dd] dark:hover:bg-white/5 cursor-pointer"
               >
-                <ArrowUpCircle className="w-4 h-4" />
-                Server &amp; app updates
+                <ArrowUpCircle className="w-3.5 h-3.5" />
+                Updates &amp; browser access
               </button>
               <button
                 onClick={onDownloadBundle}
-                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border border-[#d6d0c4] dark:border-white/10 text-[#586058] dark:text-[#8b98a9] hover:text-[#151b17] dark:hover:text-white transition-colors cursor-pointer"
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border border-[#d6d0c4] dark:border-white/10 text-[#586058] dark:text-[#8b98a9] hover:text-[#151b17] dark:hover:text-white cursor-pointer"
               >
-                <Download className="w-3.5 h-3.5" />
+                <RefreshCw className="w-3.5 h-3.5" />
                 Export config JSON
               </button>
             </div>
           </section>
         </div>
       </div>
+
+      {/* Express Quick-Start Modal */}
+      {showQuickSetup && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs">
+          <div className="w-full max-w-lg rounded-xl border border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7] dark:bg-[#131922] overflow-hidden shadow-2xl">
+            <div className="px-6 py-4 border-b border-[#d6d0c4] dark:border-white/10 flex items-center justify-between">
+              <div>
+                <h2 className="font-display text-lg font-semibold text-[#151b17] dark:text-[#e8edf3]">
+                  Express server setup
+                </h2>
+                <p className="text-xs text-[#586058] dark:text-[#8b98a9]">
+                  Installs missing runtime/server files, writes config, and launches automatically.
+                </p>
+              </div>
+              <button onClick={() => setShowQuickSetup(false)} className="text-xs text-[#586058] hover:text-white cursor-pointer">
+                Close
+              </button>
+            </div>
+
+            <form onSubmit={handleQuickStart} className="p-6 space-y-4">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setQsEngine('tshock')}
+                  className={`p-3 text-left rounded-lg border cursor-pointer ${
+                    qsEngine === 'tshock' ? 'border-emerald-600 bg-emerald-600/12' : 'border-[#d6d0c4] dark:border-white/10'
+                  }`}
+                >
+                  <p className="text-sm font-semibold">TShock</p>
+                  <p className="text-xs text-[#586058] dark:text-[#8b98a9]">Fast vanilla+ server &amp; plugins</p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQsEngine('tmodloader')}
+                  className={`p-3 text-left rounded-lg border cursor-pointer ${
+                    qsEngine === 'tmodloader' ? 'border-emerald-600 bg-emerald-600/12' : 'border-[#d6d0c4] dark:border-white/10'
+                  }`}
+                >
+                  <p className="text-sm font-semibold">tModLoader</p>
+                  <p className="text-xs text-[#586058] dark:text-[#8b98a9]">Modded worlds &amp; modpacks</p>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block sm:col-span-2">
+                  <span className="text-xs text-[#586058] dark:text-[#8b98a9]">World name</span>
+                  <input
+                    type="text"
+                    required
+                    value={qsWorldName}
+                    onChange={(e) => setQsWorldName(e.target.value)}
+                    className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117]"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-xs text-[#586058] dark:text-[#8b98a9]">World size</span>
+                  <select value={qsSize} onChange={(e) => setQsSize(e.target.value as any)} className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117]">
+                    <option value="1">Small (4200×1200)</option>
+                    <option value="2">Medium (6400×1800)</option>
+                    <option value="3">Large (8400×2400)</option>
+                  </select>
+                </label>
+                <label className="block">
+                  <span className="text-xs text-[#586058] dark:text-[#8b98a9]">Difficulty</span>
+                  <select value={qsDiff} onChange={(e) => setQsDiff(e.target.value as any)} className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117]">
+                    <option value="0">Classic</option>
+                    <option value="1">Expert</option>
+                    <option value="2">Master</option>
+                    <option value="3">Journey</option>
+                  </select>
+                </label>
+                <label className="block">
+                  <span className="text-xs text-[#586058] dark:text-[#8b98a9]">Max players</span>
+                  <input type="number" min={1} max={255} value={qsMaxPlayers} onChange={(e) => setQsMaxPlayers(e.target.value)} className="mt-1 w-full px-3 py-2 text-sm font-mono rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117]" />
+                </label>
+                <label className="block">
+                  <span className="text-xs text-[#586058] dark:text-[#8b98a9]">Server password (optional)</span>
+                  <input type="text" value={qsPassword} onChange={(e) => setQsPassword(e.target.value)} placeholder="Leave blank for open" className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117]" />
+                </label>
+              </div>
+
+              <div className="pt-2 flex justify-end gap-2">
+                <button type="button" onClick={() => setShowQuickSetup(false)} className="px-4 py-2 text-xs font-medium rounded-lg border border-[#d6d0c4] dark:border-white/10 cursor-pointer">
+                  Cancel
+                </button>
+                <button type="submit" disabled={qsBusy} className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-emerald-700 hover:bg-emerald-600 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white cursor-pointer disabled:opacity-50">
+                  <Zap className="w-3.5 h-3.5" />
+                  {qsBusy ? 'Starting...' : 'Install & launch server'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

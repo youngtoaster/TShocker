@@ -7,6 +7,8 @@ contextBridge.exposeInMainWorld('tshockerDesktop', {
   openExternal: (url) => ipcRenderer.invoke('tshocker:open-external', url),
   openFolder: (targetPath) => ipcRenderer.invoke('tshocker:open-folder', targetPath),
   pickFiles: (opts) => ipcRenderer.invoke('tshocker:pick-files', opts),
+  openBrowser: () => ipcRenderer.invoke('tshocker:open-browser'),
+  relaunchApp: () => ipcRenderer.invoke('tshocker:relaunch-app'),
   setTrayStatus: (text) => ipcRenderer.invoke('tshocker:set-tray-status', text),
   minimizeToTray: () => ipcRenderer.invoke('tshocker:minimize-to-tray'),
   installAppUpdate: (installerPath) => ipcRenderer.invoke('tshocker:install-app-update', installerPath),

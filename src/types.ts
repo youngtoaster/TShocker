@@ -17,6 +17,64 @@ export interface DesktopSettings {
   minimizeToTray: boolean;
   startWithWindows: boolean;
   autoCheckUpdates: boolean;
+  browserAccessEnabled?: boolean;
+  browserAccessPort?: number;
+  browserAccessPasscode?: string;
+}
+
+export interface NetworkInfo {
+  lanIps: string[];
+  primaryLanIp: string | null;
+  hostname: string;
+  browserAccessEnabled: boolean;
+  browserAccessActive: boolean;
+  browserAccessPort: number;
+  hasPasscode: boolean;
+  browserAccessPasscode: string;
+  localBrowserUrl: string;
+  lanBrowserUrl: string | null;
+  restartRequired: boolean;
+}
+
+export interface ParsedWorldMeta {
+  filePath: string;
+  fileName: string;
+  fileSize: number;
+  modifiedAt: string;
+  version: number;
+  revision: number;
+  name: string;
+  seed: string;
+  worldId: number;
+  maxTilesX: number;
+  maxTilesY: number;
+  gameMode: number;
+  difficultyLabel: string;
+  worldSurface: number;
+  rockLayer: number;
+  spawnTileX: number;
+  spawnTileY: number;
+  dungeonX: number;
+  dungeonY: number;
+  crimson: boolean;
+  hardmode: boolean;
+  time: number;
+  dayTime: boolean;
+  moonPhase: number;
+  bloodMoon: boolean;
+  eclipse: boolean;
+  specialSeeds: string[];
+  altarCount: number;
+  shadowOrbSmashed: boolean;
+  bosses: Array<{ name: string; defeated: boolean }>;
+  tileCountSampled: number;
+}
+
+export interface WorldFileEntry {
+  fileName: string;
+  filePath: string;
+  sizeBytes: number;
+  modifiedAt: string;
 }
 
 export interface DesktopInfo {
@@ -32,6 +90,8 @@ export interface DesktopBridge {
   getInfo: () => Promise<DesktopInfo>;
   updateSettings: (patch: Partial<DesktopSettings>) => Promise<DesktopSettings>;
   openExternal: (url: string) => Promise<boolean>;
+  openBrowser?: () => Promise<boolean>;
+  relaunchApp?: () => Promise<boolean>;
   openFolder: (targetPath?: string) => Promise<string>;
   pickFiles: (opts?: { title?: string; filters?: Array<{ name: string; extensions: string[] }> }) => Promise<string[]>;
   setTrayStatus: (text: string) => Promise<boolean>;

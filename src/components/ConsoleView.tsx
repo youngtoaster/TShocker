@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Send, Trash2, Terminal, Link2 } from 'lucide-react';
+import { Send, Trash2, Terminal, Download, Search, Pause, Play, Link2 } from 'lucide-react';
 import type { ServerDetail } from '../types';
-import { apiFetch } from '../lib/api';
+import { apiFetch, downloadTextFile } from '../lib/api';
 
 interface ConsoleViewProps {
   server: ServerDetail;
@@ -10,7 +10,7 @@ interface ConsoleViewProps {
   onNotify: (msg: string, type?: 'success' | 'error') => void;
 }
 
-const QUICK_COMMANDS = [
+const TSHOCK_QUICK_COMMANDS = [
   '/help',
   '/worldinfo',
   '/who',
@@ -22,42 +22,55 @@ const QUICK_COMMANDS = [
   '/meteor',
   '/butcher',
   '/group list',
-  '/user list',
   '/ban list',
   '/warp list',
   '/region list',
 ];
 
+const TML_QUICK_COMMANDS = [
+  'help',
+  'playing',
+  'save',
+  'dawn',
+  'noon',
+  'dusk',
+  'midnight',
+  'say Server check-in',
+  'settle',
+];
+
 export default function ConsoleView({ server, pollIntervalMs, onRefresh, onNotify }: ConsoleViewProps) {
   const [command, setCommand] = useState('');
+  const [history, setHistory] = useState<string[]>([]);
+  const [historyIdx, setHistoryIdx] = useState(-1);
   const [broadcast, setBroadcast] = useState('');
+  const [search, setSearch] = useState('');
   const [levelFilter, setLevelFilter] = useState<'all' | 'info' | 'warn' | 'error' | 'cmd'>('all');
+  const [autoScroll, setAutoScroll] = useState(true);
   const [running, setRunning] = useState(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [server.logs.length]);
+    if (autoScroll) {
+      bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [server.logs.length, autoScroll]);
 
-  // Real-time SSE log stream from the headless dedicated server (zero popup terminals)
+  // Real-time SSE stream from headless dedicated server
   useEffect(() => {
     if (server.mode === 'remote') return;
     const es = new EventSource(`/api/servers/${server.id}/logs/stream`);
-    es.addEventListener('log', () => {
-      onRefresh();
-    });
-    es.addEventListener('status', () => {
-      onRefresh();
-    });
-    return () => {
-      es.close();
-    };
+    es.addEventListener('log', () => onRefresh());
+    es.addEventListener('status', () => onRefresh());
+    return () => es.close();
   }, [server.id, server.mode]);
 
   const execute = async (cmdText: string) => {
     const trimmed = cmdText.trim();
     if (!trimmed) return;
     setRunning(true);
+    setHistory((prev) => [trimmed, ...prev.filter((c) => c !== trimmed)].slice(0, 40));
+    setHistoryIdx(-1);
     try {
       await apiFetch(`/api/servers/${server.id}/command`, {
         method: 'POST',
@@ -69,6 +82,20 @@ export default function ConsoleView({ server, pollIntervalMs, onRefresh, onNotif
       onNotify(err.message, 'error');
     } finally {
       setRunning(false);
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'ArrowUp' && history.length > 0) {
+      e.preventDefault();
+      const next = Math.min(history.length - 1, historyIdx + 1);
+      setHistoryIdx(next);
+      setCommand(history[next]);
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      const next = historyIdx - 1;
+      setHistoryIdx(next);
+      setCommand(next >= 0 ? history[next] : '');
     }
   };
 
@@ -97,7 +124,22 @@ export default function ConsoleView({ server, pollIntervalMs, onRefresh, onNotif
     }
   };
 
-  const filteredLogs = server.logs.filter((l) => levelFilter === 'all' || l.level === levelFilter);
+  const handleDownloadLog = () => {
+    const text = server.logs
+      .map((l) => `[${new Date(l.timestamp).toISOString()}] [${l.level.toUpperCase()}] [${l.source}] ${l.message}`)
+      .join('\n');
+    downloadTextFile(`${server.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-console.log`, text);
+    onNotify('Downloaded console log.');
+  };
+
+  const q = search.trim().toLowerCase();
+  const filteredLogs = server.logs.filter((l) => {
+    if (levelFilter !== 'all' && l.level !== levelFilter) return false;
+    if (q && !l.message.toLowerCase().includes(q) && !l.source.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  const quickCommands = server.engine === 'tmodloader' ? TML_QUICK_COMMANDS : TSHOCK_QUICK_COMMANDS;
 
   const levelColor = (lvl: string) => {
     if (lvl === 'cmd') return 'text-emerald-400';
@@ -107,37 +149,49 @@ export default function ConsoleView({ server, pollIntervalMs, onRefresh, onNotif
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-6 border-b border-[#d5cebd] dark:border-[#253344]">
+    <div className="space-y-5">
+      <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-4 pb-5 border-b border-[#d6d0c4] dark:border-white/10">
         <div>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-[#1c241d] dark:text-[#e6edf3]">
-            Console &amp; Broadcast
+          <h1 className="font-display text-2xl font-semibold tracking-tight text-[#151b17] dark:text-[#e8edf3]">
+            Live console
           </h1>
-          <p className="mt-1 text-sm text-[#586153] dark:text-[#8ea0b5] flex flex-wrap items-center gap-2">
+          <p className="mt-1 text-sm text-[#586058] dark:text-[#8b98a9] flex flex-wrap items-center gap-2">
+            <span className={`w-2 h-2 rounded-full ${server.status === 'running' ? 'bg-emerald-500' : 'bg-slate-400'}`} />
             <span>
-              {server.mode === 'remote' ? 'Proxying live commands to' : 'Run TShock commands on'}{' '}
-              <strong className="text-[#1c241d] dark:text-[#e6edf3]">{server.name}</strong>
+              {server.engine === 'tmodloader' ? 'tModLoader' : 'TShock'} ·{' '}
+              {server.status === 'running' ? 'Streaming live headless output' : 'Server stopped (command simulator ready)'}
             </span>
             {server.mode === 'remote' && (
-              <span className="inline-flex items-center gap-1 font-mono text-xs text-sky-700 dark:text-sky-400">
+              <span className="inline-flex items-center gap-1 font-mono text-xs text-sky-600 dark:text-sky-400">
                 <Link2 className="w-3 h-3" /> {server.remoteUrl}
               </span>
             )}
-            <span className="text-xs font-mono text-emerald-700 dark:text-emerald-400">
-              {pollIntervalMs > 0 ? `· Auto-refresh every ${pollIntervalMs / 1000}s` : '· Auto-refresh off'}
+            <span className="font-mono text-xs text-[#586058] dark:text-[#6f7e91]">
+              {pollIntervalMs > 0 ? `· Sync ${pollIntervalMs / 1000}s` : '· Manual sync'}
             </span>
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1 p-1 rounded-lg bg-[#ebe6da] dark:bg-[#0c1218] border border-[#d5cebd] dark:border-[#253344]">
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-[#586058] dark:text-[#8b98a9] absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Filter logs"
+              className="pl-8 pr-3 py-1.5 text-xs rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7] dark:bg-[#131922] w-40"
+            />
+          </div>
+          <div className="flex items-center gap-0.5 p-1 rounded-lg bg-[#eae6dd] dark:bg-[#131922] border border-[#d6d0c4] dark:border-white/10">
             {(['all', 'info', 'cmd', 'warn', 'error'] as const).map((lvl) => (
               <button
                 key={lvl}
                 onClick={() => setLevelFilter(lvl)}
-                className={`px-2.5 py-1 text-xs font-medium capitalize rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                className={`px-2 py-1 text-xs font-medium capitalize rounded-md cursor-pointer ${
                   levelFilter === lvl
-                    ? 'bg-emerald-700 text-white dark:bg-emerald-600'
-                    : 'text-[#586153] dark:text-[#8ea0b5] hover:text-[#1c241d] dark:hover:text-[#e6edf3]'
+                    ? 'bg-[#fbfaf7] dark:bg-[#1e2736] text-[#151b17] dark:text-white'
+                    : 'text-[#586058] dark:text-[#8b98a9]'
                 }`}
               >
                 {lvl}
@@ -145,18 +199,33 @@ export default function ConsoleView({ server, pollIntervalMs, onRefresh, onNotif
             ))}
           </div>
           <button
+            onClick={() => setAutoScroll((v) => !v)}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7] dark:bg-[#131922] cursor-pointer"
+            title="Toggle auto-scroll"
+          >
+            {autoScroll ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+            {autoScroll ? 'Pause scroll' : 'Resume'}
+          </button>
+          <button
+            onClick={handleDownloadLog}
+            className="p-2 rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7] dark:bg-[#131922] cursor-pointer"
+            title="Download log"
+          >
+            <Download className="w-3.5 h-3.5" />
+          </button>
+          <button
             onClick={handleClear}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#fffdf8] dark:bg-[#131c26] text-[#1c241d] dark:text-[#e6edf3] hover:bg-[#ebe6da] dark:hover:bg-[#1a2634] cursor-pointer whitespace-nowrap"
+            className="p-2 rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7] dark:bg-[#131922] hover:text-rose-500 cursor-pointer"
+            title="Clear console"
           >
             <Trash2 className="w-3.5 h-3.5" />
-            Clear
           </button>
         </div>
       </div>
 
       {/* Terminal viewport */}
-      <section className="border border-[#253344] rounded-xl overflow-hidden bg-[#0a0f14] shadow-lg">
-        <div className="p-4 font-mono text-xs leading-relaxed h-[430px] overflow-y-auto space-y-1">
+      <section className="border border-white/10 rounded-xl overflow-hidden bg-[#090d12]">
+        <div className="p-4 font-mono text-xs leading-relaxed h-[460px] overflow-y-auto space-y-1">
           {filteredLogs.length === 0 ? (
             <div className="h-full flex items-center justify-center text-slate-500">
               No console output matching the current filter.
@@ -167,7 +236,7 @@ export default function ConsoleView({ server, pollIntervalMs, onRefresh, onNotif
                 <span className="text-slate-500 tabular-nums shrink-0">
                   {new Date(log.timestamp).toLocaleTimeString()}
                 </span>
-                <span className="text-amber-400/90 w-20 shrink-0 truncate">[{log.source}]</span>
+                <span className="text-amber-400/90 w-24 shrink-0 truncate">[{log.source}]</span>
                 <span className={`${levelColor(log.level)} break-words min-w-0`}>{log.message}</span>
               </div>
             ))
@@ -180,63 +249,58 @@ export default function ConsoleView({ server, pollIntervalMs, onRefresh, onNotif
             e.preventDefault();
             execute(command);
           }}
-          className="border-t border-[#253344] p-3 flex items-center gap-2 bg-[#101821]"
+          className="border-t border-white/10 p-3 flex items-center gap-2 bg-[#0f141c]"
         >
           <Terminal className="w-4 h-4 text-emerald-400 shrink-0 ml-1" />
           <input
             type="text"
             value={command}
             onChange={(e) => setCommand(e.target.value)}
-            placeholder="Enter a TShock command (e.g. /help, /worldinfo, /save)..."
+            onKeyDown={handleKeyDown}
+            placeholder="Enter command (Up/Down for history)"
             className="flex-1 px-2 py-1.5 text-sm font-mono bg-transparent text-slate-100 placeholder:text-slate-500 focus:outline-none"
           />
           <button
             type="submit"
             disabled={running || !command.trim()}
-            className="px-4 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+            className="px-4 py-1.5 text-xs font-medium rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer disabled:opacity-50"
           >
-            {running ? 'Running...' : 'Run'}
+            {running ? 'Sending...' : 'Run'}
           </button>
         </form>
       </section>
 
       {/* Quick commands */}
-      <section className="space-y-2.5">
-        <p className="text-xs font-medium text-[#586153] dark:text-[#8ea0b5]">Quick commands</p>
-        <div className="flex flex-wrap gap-2">
-          {QUICK_COMMANDS.map((cmd) => (
-            <button
-              key={cmd}
-              onClick={() => execute(cmd)}
-              disabled={running}
-              className="px-2.5 py-1.5 text-xs font-mono rounded-md border border-[#d5cebd] dark:border-[#253344] bg-[#fffdf8] dark:bg-[#131c26] text-[#1c241d] dark:text-[#d5e0ec] hover:border-emerald-600 dark:hover:border-emerald-500 hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors cursor-pointer whitespace-nowrap"
-            >
-              {cmd}
-            </button>
-          ))}
-        </div>
-      </section>
+      <div className="flex flex-wrap gap-1.5">
+        {quickCommands.map((cmd) => (
+          <button
+            key={cmd}
+            onClick={() => execute(cmd)}
+            disabled={running}
+            className="px-2.5 py-1.5 text-xs font-mono rounded-md border border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7] dark:bg-[#131922] hover:border-emerald-500 hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
+          >
+            {cmd}
+          </button>
+        ))}
+      </div>
 
       {/* Broadcast composer */}
-      <section className="border border-[#d5cebd] dark:border-[#253344] rounded-xl bg-[#fffdf8] dark:bg-[#131c26] p-5 space-y-3 terraria-panel">
-        <h2 className="text-sm font-semibold text-[#1c241d] dark:text-[#e6edf3]">
-          Server-wide broadcast
-        </h2>
+      <section className="border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] p-4">
         <form onSubmit={handleBroadcast} className="flex flex-col sm:flex-row gap-2">
           <input
             type="text"
             value={broadcast}
             onChange={(e) => setBroadcast(e.target.value)}
-            placeholder="Announcement message..."
-            className="flex-1 px-3.5 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+            placeholder="Broadcast a server-wide message"
+            className="flex-1 px-3.5 py-2 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117]"
           />
           <button
             type="submit"
             disabled={!broadcast.trim()}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold rounded-lg bg-emerald-700 hover:bg-emerald-600 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white cursor-pointer whitespace-nowrap disabled:opacity-50"
+            className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium rounded-lg bg-emerald-700 hover:bg-emerald-600 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white cursor-pointer disabled:opacity-50"
           >
             <Send className="w-4 h-4" />
-            Send Broadcast
+            Broadcast
           </button>
         </form>
       </section>

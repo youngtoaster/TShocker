@@ -140,17 +140,17 @@ export default function ModerationView({ server, onRefresh, onNotify }: Moderati
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-6 border-b border-[#d5cebd] dark:border-[#253344]">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-6 border-b border-[#d6d0c4] dark:border-white/10">
         <div>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-[#1c241d] dark:text-[#e6edf3]">
+          <h1 className="font-display text-2xl font-semibold tracking-tight text-[#151b17] dark:text-[#e8edf3]">
             Players &amp; Moderation
           </h1>
-          <p className="mt-1 text-sm text-[#586153] dark:text-[#8ea0b5]">
+          <p className="mt-1 text-sm text-[#586058] dark:text-[#8b98a9]">
             Manage connected players, bans, banned items/projectiles/tiles, and IP whitelist.
           </p>
         </div>
 
-        <div className="flex items-center gap-1 p-1 rounded-lg bg-[#ebe6da] dark:bg-[#0c1218] border border-[#d5cebd] dark:border-[#253344]">
+        <div className="flex items-center gap-1 p-1 rounded-lg bg-[#eae6dd] dark:bg-[#0d1117] border border-[#d6d0c4] dark:border-white/10">
           {[
             { id: 'players', label: `Players (${server.players.length})` },
             { id: 'bans', label: `Bans (${server.bans.length})` },
@@ -163,7 +163,7 @@ export default function ModerationView({ server, onRefresh, onNotify }: Moderati
               className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 subTab === t.id
                   ? 'bg-emerald-700 text-white dark:bg-emerald-600'
-                  : 'text-[#586153] dark:text-[#8ea0b5] hover:text-[#1c241d] dark:hover:text-[#e6edf3]'
+                  : 'text-[#586058] dark:text-[#8b98a9] hover:text-[#151b17] dark:hover:text-[#e8edf3]'
               }`}
             >
               {t.label}
@@ -173,20 +173,20 @@ export default function ModerationView({ server, onRefresh, onNotify }: Moderati
       </div>
 
       {subTab === 'players' && (
-        <section className="border border-[#d5cebd] dark:border-[#253344] rounded-xl bg-[#fffdf8] dark:bg-[#131c26] overflow-hidden terraria-panel">
+        <section className="border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] overflow-hidden terraria-panel">
           {server.players.length === 0 ? (
             <div className="p-12 text-center space-y-2">
-              <p className="text-sm font-semibold text-[#1c241d] dark:text-[#e6edf3]">
+              <p className="text-sm font-semibold text-[#151b17] dark:text-[#e8edf3]">
                 No players currently connected
               </p>
-              <p className="text-xs text-[#586153] dark:text-[#8ea0b5] max-w-md mx-auto">
+              <p className="text-xs text-[#586058] dark:text-[#8b98a9] max-w-md mx-auto">
                 Link a live Terraria/TShock server in Install &amp; Setup Studio to see and moderate connected players in real time.
               </p>
             </div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-sm text-left">
-                <thead className="border-b border-[#d5cebd] dark:border-[#253344] text-xs text-[#586153] dark:text-[#8ea0b5]">
+                <thead className="border-b border-[#d6d0c4] dark:border-white/10 text-xs text-[#586058] dark:text-[#8b98a9]">
                   <tr>
                     <th className="px-5 py-3 font-medium">Name</th>
                     <th className="px-5 py-3 font-medium">Account</th>
@@ -196,14 +196,14 @@ export default function ModerationView({ server, onRefresh, onNotify }: Moderati
                     <th className="px-5 py-3 font-medium text-right">Actions</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#ebe6da] dark:divide-[#1e2a38]">
+                <tbody className="divide-y divide-[#eae6dd] dark:divide-white/8">
                   {server.players.map((p) => (
-                    <tr key={p.id} className="hover:bg-[#ebe6da]/40 dark:hover:bg-[#1a2634]">
-                      <td className="px-5 py-3 font-medium text-[#1c241d] dark:text-[#e6edf3]">{p.name}</td>
-                      <td className="px-5 py-3 text-[#586153] dark:text-[#8ea0b5]">{p.accountName || '—'}</td>
-                      <td className="px-5 py-3 text-[#586153] dark:text-[#8ea0b5]">{p.group}</td>
-                      <td className="px-5 py-3 font-mono text-xs text-[#586153] dark:text-[#8ea0b5]">{p.ip}</td>
-                      <td className="px-5 py-3 text-xs text-[#586153] dark:text-[#8ea0b5]">{p.mute ? 'Muted' : 'Active'}</td>
+                    <tr key={p.id} className="hover:bg-[#eae6dd]/40 dark:hover:bg-white/5">
+                      <td className="px-5 py-3 font-medium text-[#151b17] dark:text-[#e8edf3]">{p.name}</td>
+                      <td className="px-5 py-3 text-[#586058] dark:text-[#8b98a9]">{p.accountName || '—'}</td>
+                      <td className="px-5 py-3 text-[#586058] dark:text-[#8b98a9]">{p.group}</td>
+                      <td className="px-5 py-3 font-mono text-xs text-[#586058] dark:text-[#8b98a9]">{p.ip}</td>
+                      <td className="px-5 py-3 text-xs text-[#586058] dark:text-[#8b98a9]">{p.mute ? 'Muted' : 'Active'}</td>
                       <td className="px-5 py-3 text-right space-x-2">
                         <button onClick={() => handlePlayerAction(p.id, p.mute ? 'unmute' : 'mute')} className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer">
                           {p.mute ? 'Unmute' : 'Mute'}
@@ -211,7 +211,7 @@ export default function ModerationView({ server, onRefresh, onNotify }: Moderati
                         <button onClick={() => handlePlayerAction(p.id, 'kill')} className="text-xs font-medium text-amber-700 dark:text-amber-400 hover:underline cursor-pointer">
                           Kill
                         </button>
-                        <button onClick={() => handlePlayerAction(p.id, 'kick')} className="text-xs font-medium text-[#1c241d] dark:text-[#d5e0ec] hover:underline cursor-pointer">
+                        <button onClick={() => handlePlayerAction(p.id, 'kick')} className="text-xs font-medium text-[#151b17] dark:text-[#d5e0ec] hover:underline cursor-pointer">
                           Kick
                         </button>
                         <button onClick={() => handlePlayerAction(p.id, 'ban')} className="text-xs font-medium text-rose-600 dark:text-rose-400 hover:underline cursor-pointer">
@@ -229,13 +229,13 @@ export default function ModerationView({ server, onRefresh, onNotify }: Moderati
 
       {subTab === 'bans' && (
         <div className="space-y-6">
-          <section className="border border-[#d5cebd] dark:border-[#253344] rounded-xl bg-[#fffdf8] dark:bg-[#131c26] p-5 space-y-3 terraria-panel">
-            <h2 className="text-sm font-semibold text-[#1c241d] dark:text-[#e6edf3]">Add ban entry</h2>
+          <section className="border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] p-5 space-y-3 terraria-panel">
+            <h2 className="text-sm font-semibold text-[#151b17] dark:text-[#e8edf3]">Add ban entry</h2>
             <form onSubmit={handleCreateBan} className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
               <select
                 value={banPrefix}
                 onChange={(e) => setBanPrefix(e.target.value as any)}
-                className="md:col-span-2 px-3 py-2 text-sm font-mono rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                className="md:col-span-2 px-3 py-2 text-sm font-mono rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
               >
                 <option value="name:">name:</option>
                 <option value="ip:">ip:</option>
@@ -247,20 +247,20 @@ export default function ModerationView({ server, onRefresh, onNotify }: Moderati
                 value={banTarget}
                 onChange={(e) => setBanTarget(e.target.value)}
                 placeholder="Player name, IP, account, or UUID"
-                className="md:col-span-3 px-3 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                className="md:col-span-3 px-3 py-2 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
               />
               <input
                 type="text"
                 value={banReason}
                 onChange={(e) => setBanReason(e.target.value)}
                 placeholder="Reason"
-                className="md:col-span-3 px-3 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                className="md:col-span-3 px-3 py-2 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
               />
               <input
                 type="date"
                 value={banExpires}
                 onChange={(e) => setBanExpires(e.target.value)}
-                className="md:col-span-2 px-3 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                className="md:col-span-2 px-3 py-2 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
               />
               <button
                 type="submit"
@@ -272,23 +272,23 @@ export default function ModerationView({ server, onRefresh, onNotify }: Moderati
             </form>
           </section>
 
-          <section className="border border-[#d5cebd] dark:border-[#253344] rounded-xl bg-[#fffdf8] dark:bg-[#131c26] overflow-hidden terraria-panel">
-            <div className="px-5 py-3 border-b border-[#d5cebd] dark:border-[#253344] flex items-center justify-between gap-3">
-              <span className="text-sm font-semibold text-[#1c241d] dark:text-[#e6edf3]">Active bans</span>
+          <section className="border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] overflow-hidden terraria-panel">
+            <div className="px-5 py-3 border-b border-[#d6d0c4] dark:border-white/10 flex items-center justify-between gap-3">
+              <span className="text-sm font-semibold text-[#151b17] dark:text-[#e8edf3]">Active bans</span>
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Filter bans..."
-                className="px-3 py-1.5 text-xs rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                className="px-3 py-1.5 text-xs rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
               />
             </div>
             {filteredBans.length === 0 ? (
-              <div className="p-10 text-center text-sm text-[#586153] dark:text-[#8ea0b5]">No active bans recorded.</div>
+              <div className="p-10 text-center text-sm text-[#586058] dark:text-[#8b98a9]">No active bans recorded.</div>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-sm text-left">
-                  <thead className="border-b border-[#d5cebd] dark:border-[#253344] text-xs text-[#586153] dark:text-[#8ea0b5]">
+                  <thead className="border-b border-[#d6d0c4] dark:border-white/10 text-xs text-[#586058] dark:text-[#8b98a9]">
                     <tr>
                       <th className="px-5 py-3 font-medium">Ticket</th>
                       <th className="px-5 py-3 font-medium">Identifier</th>
@@ -298,14 +298,14 @@ export default function ModerationView({ server, onRefresh, onNotify }: Moderati
                       <th className="px-5 py-3 font-medium text-right">Action</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#ebe6da] dark:divide-[#1e2a38]">
+                  <tbody className="divide-y divide-[#eae6dd] dark:divide-white/8">
                     {filteredBans.map((b) => (
-                      <tr key={b.ticketNumber} className="hover:bg-[#ebe6da]/40 dark:hover:bg-[#1a2634]">
-                        <td className="px-5 py-3 font-mono text-xs tabular-nums text-[#586153] dark:text-[#8ea0b5]">#{b.ticketNumber}</td>
-                        <td className="px-5 py-3 font-mono text-xs text-[#1c241d] dark:text-[#e6edf3]">{b.identifier}</td>
-                        <td className="px-5 py-3 text-[#586153] dark:text-[#d5e0ec]">{b.reason}</td>
-                        <td className="px-5 py-3 text-[#586153] dark:text-[#8ea0b5]">{b.banningUser}</td>
-                        <td className="px-5 py-3 text-xs text-[#586153] dark:text-[#8ea0b5] tabular-nums">
+                      <tr key={b.ticketNumber} className="hover:bg-[#eae6dd]/40 dark:hover:bg-white/5">
+                        <td className="px-5 py-3 font-mono text-xs tabular-nums text-[#586058] dark:text-[#8b98a9]">#{b.ticketNumber}</td>
+                        <td className="px-5 py-3 font-mono text-xs text-[#151b17] dark:text-[#e8edf3]">{b.identifier}</td>
+                        <td className="px-5 py-3 text-[#586058] dark:text-[#d5e0ec]">{b.reason}</td>
+                        <td className="px-5 py-3 text-[#586058] dark:text-[#8b98a9]">{b.banningUser}</td>
+                        <td className="px-5 py-3 text-xs text-[#586058] dark:text-[#8b98a9] tabular-nums">
                           {b.expiresAt ? new Date(b.expiresAt).toLocaleDateString() : 'Permanent'}
                         </td>
                         <td className="px-5 py-3 text-right">
@@ -329,13 +329,13 @@ export default function ModerationView({ server, onRefresh, onNotify }: Moderati
 
       {subTab === 'content' && (
         <div className="space-y-6">
-          <div className="flex items-center gap-1 p-1 w-fit rounded-lg bg-[#ebe6da] dark:bg-[#0c1218] border border-[#d5cebd] dark:border-[#253344]">
+          <div className="flex items-center gap-1 p-1 w-fit rounded-lg bg-[#eae6dd] dark:bg-[#0d1117] border border-[#d6d0c4] dark:border-white/10">
             {(['items', 'projectiles', 'tiles'] as const).map((k) => (
               <button
                 key={k}
                 onClick={() => setContentKind(k)}
                 className={`px-3 py-1.5 text-xs font-medium capitalize rounded-md cursor-pointer ${
-                  contentKind === k ? 'bg-emerald-700 text-white dark:bg-emerald-600' : 'text-[#586153] dark:text-[#8ea0b5]'
+                  contentKind === k ? 'bg-emerald-700 text-white dark:bg-emerald-600' : 'text-[#586058] dark:text-[#8b98a9]'
                 }`}
               >
                 {k}
@@ -343,8 +343,8 @@ export default function ModerationView({ server, onRefresh, onNotify }: Moderati
             ))}
           </div>
 
-          <section className="border border-[#d5cebd] dark:border-[#253344] rounded-xl bg-[#fffdf8] dark:bg-[#131c26] p-5 space-y-3 terraria-panel">
-            <h2 className="text-sm font-semibold text-[#1c241d] dark:text-[#e6edf3] capitalize">
+          <section className="border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] p-5 space-y-3 terraria-panel">
+            <h2 className="text-sm font-semibold text-[#151b17] dark:text-[#e8edf3] capitalize">
               Ban {contentKind.slice(0, -1)}
             </h2>
             <form onSubmit={handleAddContentBan} className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
@@ -353,14 +353,14 @@ export default function ModerationView({ server, onRefresh, onNotify }: Moderati
                 value={contentId}
                 onChange={(e) => setContentId(e.target.value)}
                 placeholder={contentKind === 'items' ? 'Item name or ID (e.g. Dynamite)' : `${contentKind.slice(0, -1)} ID`}
-                className="md:col-span-5 px-3 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                className="md:col-span-5 px-3 py-2 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
               />
               <input
                 type="text"
                 value={contentGroups}
                 onChange={(e) => setContentGroups(e.target.value)}
                 placeholder="Allowed groups (comma-separated)"
-                className="md:col-span-5 px-3 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                className="md:col-span-5 px-3 py-2 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
               />
               <button
                 type="submit"
@@ -371,16 +371,16 @@ export default function ModerationView({ server, onRefresh, onNotify }: Moderati
             </form>
           </section>
 
-          <section className="border border-[#d5cebd] dark:border-[#253344] rounded-xl bg-[#fffdf8] dark:bg-[#131c26] overflow-hidden terraria-panel">
+          <section className="border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] overflow-hidden terraria-panel">
             {activeContentList.length === 0 ? (
-              <div className="p-10 text-center text-sm text-[#586153] dark:text-[#8ea0b5]">No banned {contentKind} configured.</div>
+              <div className="p-10 text-center text-sm text-[#586058] dark:text-[#8b98a9]">No banned {contentKind} configured.</div>
             ) : (
-              <div className="divide-y divide-[#ebe6da] dark:divide-[#1e2a38]">
+              <div className="divide-y divide-[#eae6dd] dark:divide-white/8">
                 {activeContentList.map((entry) => (
                   <div key={entry.id} className="px-5 py-3 flex items-center justify-between text-sm">
                     <div>
-                      <span className="font-mono font-medium text-[#1c241d] dark:text-[#e6edf3]">{entry.id}</span>
-                      <span className="ml-3 text-xs text-[#586153] dark:text-[#8ea0b5]">
+                      <span className="font-mono font-medium text-[#151b17] dark:text-[#e8edf3]">{entry.id}</span>
+                      <span className="ml-3 text-xs text-[#586058] dark:text-[#8b98a9]">
                         Allowed: {entry.allowedGroups.length ? entry.allowedGroups.join(', ') : 'none'}
                       </span>
                     </div>
@@ -399,11 +399,11 @@ export default function ModerationView({ server, onRefresh, onNotify }: Moderati
       )}
 
       {subTab === 'whitelist' && (
-        <section className="border border-[#d5cebd] dark:border-[#253344] rounded-xl bg-[#fffdf8] dark:bg-[#131c26] p-5 space-y-4 terraria-panel">
+        <section className="border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] p-5 space-y-4 terraria-panel">
           <div className="flex items-center justify-between">
             <div>
-              <h2 className="text-sm font-semibold text-[#1c241d] dark:text-[#e6edf3]">whitelist.txt</h2>
-              <p className="text-xs text-[#586153] dark:text-[#8ea0b5]">One IP address per line.</p>
+              <h2 className="text-sm font-semibold text-[#151b17] dark:text-[#e8edf3]">whitelist.txt</h2>
+              <p className="text-xs text-[#586058] dark:text-[#8b98a9]">One IP address per line.</p>
             </div>
             <button
               onClick={handleSaveWhitelist}
@@ -418,7 +418,7 @@ export default function ModerationView({ server, onRefresh, onNotify }: Moderati
             onChange={(e) => { setWhitelistDirty(true); setWhitelistText(e.target.value); }}
             rows={10}
             placeholder="127.0.0.1"
-            className="w-full p-3 text-sm font-mono rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+            className="w-full p-3 text-sm font-mono rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
           />
         </section>
       )}

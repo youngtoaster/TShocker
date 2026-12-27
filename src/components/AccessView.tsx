@@ -218,21 +218,21 @@ export default function AccessView({ server, meta, studioRole, onRefresh, onNoti
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-6 border-b border-[#d5cebd] dark:border-[#253344]">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-6 border-b border-[#d6d0c4] dark:border-white/10">
         <div>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-[#1c241d] dark:text-[#e6edf3]">
+          <h1 className="font-display text-2xl font-semibold tracking-tight text-[#151b17] dark:text-[#e8edf3]">
             Accounts, Groups &amp; Studio Admins
           </h1>
-          <p className="mt-1 text-sm text-[#586153] dark:text-[#8ea0b5]">
+          <p className="mt-1 text-sm text-[#586058] dark:text-[#8b98a9]">
             Manage in-game TShock permissions, bcrypt player accounts, REST tokens, and Web UI studio access.
           </p>
         </div>
 
-        <div className="flex items-center gap-1 p-1 rounded-lg bg-[#ebe6da] dark:bg-[#0c1218] border border-[#d5cebd] dark:border-[#253344]">
+        <div className="flex items-center gap-1 p-1 rounded-lg bg-[#eae6dd] dark:bg-[#0d1117] border border-[#d6d0c4] dark:border-white/10">
           <button
             onClick={() => setSubTab('groups')}
             className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer whitespace-nowrap ${
-              subTab === 'groups' ? 'bg-emerald-700 text-white dark:bg-emerald-600' : 'text-[#586153] dark:text-[#8ea0b5]'
+              subTab === 'groups' ? 'bg-emerald-700 text-white dark:bg-emerald-600' : 'text-[#586058] dark:text-[#8b98a9]'
             }`}
           >
             Groups ({server.groups.length})
@@ -240,7 +240,7 @@ export default function AccessView({ server, meta, studioRole, onRefresh, onNoti
           <button
             onClick={() => setSubTab('accounts')}
             className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer whitespace-nowrap ${
-              subTab === 'accounts' ? 'bg-emerald-700 text-white dark:bg-emerald-600' : 'text-[#586153] dark:text-[#8ea0b5]'
+              subTab === 'accounts' ? 'bg-emerald-700 text-white dark:bg-emerald-600' : 'text-[#586058] dark:text-[#8b98a9]'
             }`}
           >
             TShock Users ({server.users.length})
@@ -248,7 +248,7 @@ export default function AccessView({ server, meta, studioRole, onRefresh, onNoti
           <button
             onClick={() => setSubTab('studio')}
             className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer whitespace-nowrap ${
-              subTab === 'studio' ? 'bg-emerald-700 text-white dark:bg-emerald-600' : 'text-[#586153] dark:text-[#8ea0b5]'
+              subTab === 'studio' ? 'bg-emerald-700 text-white dark:bg-emerald-600' : 'text-[#586058] dark:text-[#8b98a9]'
             }`}
           >
             Studio Admins
@@ -259,11 +259,11 @@ export default function AccessView({ server, meta, studioRole, onRefresh, onNoti
       {subTab === 'groups' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className="lg:col-span-4 space-y-4">
-            <section className="border border-[#d5cebd] dark:border-[#253344] rounded-xl bg-[#fffdf8] dark:bg-[#131c26] overflow-hidden terraria-panel">
-              <div className="px-4 py-3 border-b border-[#d5cebd] dark:border-[#253344] text-xs font-semibold text-[#1c241d] dark:text-[#e6edf3]">
+            <section className="border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] overflow-hidden terraria-panel">
+              <div className="px-4 py-3 border-b border-[#d6d0c4] dark:border-white/10 text-xs font-semibold text-[#151b17] dark:text-[#e8edf3]">
                 Permission groups
               </div>
-              <div className="divide-y divide-[#ebe6da] dark:divide-[#1e2a38]">
+              <div className="divide-y divide-[#eae6dd] dark:divide-white/8">
                 {server.groups.map((g) => (
                   <button
                     key={g.name}
@@ -271,17 +271,17 @@ export default function AccessView({ server, meta, studioRole, onRefresh, onNoti
                     className={`w-full px-4 py-3 text-left flex items-center justify-between transition-colors cursor-pointer ${
                       selectedGroup?.name === g.name
                         ? 'bg-emerald-50 dark:bg-emerald-950/40'
-                        : 'hover:bg-[#ebe6da]/50 dark:hover:bg-[#1a2634]'
+                        : 'hover:bg-[#eae6dd]/50 dark:hover:bg-white/5'
                     }`}
                   >
                     <div>
-                      <div className="text-sm font-semibold text-[#1c241d] dark:text-[#e6edf3]">{g.name}</div>
-                      <div className="text-xs text-[#586153] dark:text-[#8ea0b5] tabular-nums">
+                      <div className="text-sm font-semibold text-[#151b17] dark:text-[#e8edf3]">{g.name}</div>
+                      <div className="text-xs text-[#586058] dark:text-[#8b98a9] tabular-nums">
                         {g.parent ? `Inherits ${g.parent}` : 'Root group'} · {g.totalpermissions.includes('*') ? 'All permissions' : `${g.totalpermissions.length} effective`}
                       </div>
                     </div>
                     <span
-                      className="w-3 h-3 rounded-sm border border-[#d5cebd] dark:border-[#32465c] shrink-0"
+                      className="w-3 h-3 rounded-sm border border-[#d6d0c4] dark:border-[#32465c] shrink-0"
                       style={{ backgroundColor: `rgb(${g.chatcolor})` }}
                     />
                   </button>
@@ -289,20 +289,20 @@ export default function AccessView({ server, meta, studioRole, onRefresh, onNoti
               </div>
             </section>
 
-            <section className="border border-[#d5cebd] dark:border-[#253344] rounded-xl bg-[#fffdf8] dark:bg-[#131c26] p-4 space-y-3 terraria-panel">
-              <h3 className="text-xs font-semibold text-[#1c241d] dark:text-[#e6edf3]">Create group</h3>
+            <section className="border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] p-4 space-y-3 terraria-panel">
+              <h3 className="text-xs font-semibold text-[#151b17] dark:text-[#e8edf3]">Create group</h3>
               <form onSubmit={handleCreateGroup} className="space-y-2.5">
                 <input
                   type="text"
                   value={createGroupName}
                   onChange={(e) => setCreateGroupName(e.target.value)}
                   placeholder="Group name (e.g. moderator)"
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
                 />
                 <select
                   value={createGroupParent}
                   onChange={(e) => setCreateGroupParent(e.target.value)}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
                 >
                   <option value="">No parent</option>
                   {server.groups.map((g) => (
@@ -322,11 +322,11 @@ export default function AccessView({ server, meta, studioRole, onRefresh, onNoti
 
           {selectedGroup && (
             <div className="lg:col-span-8 space-y-6">
-              <section className="border border-[#d5cebd] dark:border-[#253344] rounded-xl bg-[#fffdf8] dark:bg-[#131c26] p-5 space-y-4 terraria-panel">
+              <section className="border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] p-5 space-y-4 terraria-panel">
                 <div className="flex items-center justify-between gap-3">
                   <div>
-                    <h2 className="text-base font-semibold text-[#1c241d] dark:text-[#e6edf3]">{selectedGroup.name}</h2>
-                    <p className="text-xs text-[#586153] dark:text-[#8ea0b5]">
+                    <h2 className="text-base font-semibold text-[#151b17] dark:text-[#e8edf3]">{selectedGroup.name}</h2>
+                    <p className="text-xs text-[#586058] dark:text-[#8b98a9]">
                       {selectedGroup.protected ? 'Built-in superadmin group grants all permissions (*).' : 'Edit metadata, inheritance, and assigned permission nodes.'}
                     </p>
                   </div>
@@ -355,11 +355,11 @@ export default function AccessView({ server, meta, studioRole, onRefresh, onNoti
                 {!selectedGroup.protected && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                     <label className="block">
-                      <span className="text-xs text-[#586153] dark:text-[#8ea0b5]">Parent group</span>
+                      <span className="text-xs text-[#586058] dark:text-[#8b98a9]">Parent group</span>
                       <select
                         value={editParent}
                         onChange={(e) => setEditParent(e.target.value)}
-                        className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                        className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
                       >
                         <option value="">None</option>
                         {server.groups.filter((g) => g.name !== selectedGroup.name).map((g) => (
@@ -368,31 +368,31 @@ export default function AccessView({ server, meta, studioRole, onRefresh, onNoti
                       </select>
                     </label>
                     <label className="block">
-                      <span className="text-xs text-[#586153] dark:text-[#8ea0b5]">Chat color (R,G,B)</span>
+                      <span className="text-xs text-[#586058] dark:text-[#8b98a9]">Chat color (R,G,B)</span>
                       <input
                         type="text"
                         value={editColor}
                         onChange={(e) => setEditColor(e.target.value)}
-                        className="mt-1 w-full px-3 py-2 text-sm font-mono rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                        className="mt-1 w-full px-3 py-2 text-sm font-mono rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
                       />
                     </label>
                     <label className="block">
-                      <span className="text-xs text-[#586153] dark:text-[#8ea0b5]">Prefix</span>
+                      <span className="text-xs text-[#586058] dark:text-[#8b98a9]">Prefix</span>
                       <input
                         type="text"
                         value={editPrefix}
                         onChange={(e) => setEditPrefix(e.target.value)}
                         placeholder="[VIP] "
-                        className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                        className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
                       />
                     </label>
                     <label className="block">
-                      <span className="text-xs text-[#586153] dark:text-[#8ea0b5]">Suffix</span>
+                      <span className="text-xs text-[#586058] dark:text-[#8b98a9]">Suffix</span>
                       <input
                         type="text"
                         value={editSuffix}
                         onChange={(e) => setEditSuffix(e.target.value)}
-                        className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                        className="mt-1 w-full px-3 py-2 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
                       />
                     </label>
                   </div>
@@ -400,19 +400,19 @@ export default function AccessView({ server, meta, studioRole, onRefresh, onNoti
               </section>
 
               {!selectedGroup.protected && (
-                <section className="border border-[#d5cebd] dark:border-[#253344] rounded-xl bg-[#fffdf8] dark:bg-[#131c26] overflow-hidden terraria-panel">
-                  <div className="px-5 py-3.5 border-b border-[#d5cebd] dark:border-[#253344] flex flex-col sm:flex-row sm:items-center gap-3">
+                <section className="border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] overflow-hidden terraria-panel">
+                  <div className="px-5 py-3.5 border-b border-[#d6d0c4] dark:border-white/10 flex flex-col sm:flex-row sm:items-center gap-3">
                     <input
                       type="text"
                       value={permSearch}
                       onChange={(e) => setPermSearch(e.target.value)}
                       placeholder="Search permission nodes..."
-                      className="flex-1 px-3 py-1.5 text-xs rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                      className="flex-1 px-3 py-1.5 text-xs rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
                     />
                     <select
                       value={permCategory}
                       onChange={(e) => setPermCategory(e.target.value)}
-                      className="px-3 py-1.5 text-xs rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3] capitalize"
+                      className="px-3 py-1.5 text-xs rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3] capitalize"
                     >
                       <option value="all">All categories</option>
                       {meta.permissionCategories.map((c) => (
@@ -420,14 +420,14 @@ export default function AccessView({ server, meta, studioRole, onRefresh, onNoti
                       ))}
                     </select>
                   </div>
-                  <div className="max-h-[420px] overflow-y-auto divide-y divide-[#ebe6da] dark:divide-[#1e2a38]">
+                  <div className="max-h-[420px] overflow-y-auto divide-y divide-[#eae6dd] dark:divide-white/8">
                     {filteredPermissions.map((p) => {
                       const direct = editPerms.includes(p.node);
                       const inherited = !direct && selectedGroup.totalpermissions.includes(p.node);
                       return (
                         <label
                           key={p.node}
-                          className="px-5 py-2.5 flex items-start gap-3 hover:bg-[#ebe6da]/40 dark:hover:bg-[#1a2634] cursor-pointer"
+                          className="px-5 py-2.5 flex items-start gap-3 hover:bg-[#eae6dd]/40 dark:hover:bg-white/5 cursor-pointer"
                         >
                           <input
                             type="checkbox"
@@ -437,12 +437,12 @@ export default function AccessView({ server, meta, studioRole, onRefresh, onNoti
                           />
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2">
-                              <span className="font-mono text-xs text-[#1c241d] dark:text-[#e6edf3]">{p.node}</span>
+                              <span className="font-mono text-xs text-[#151b17] dark:text-[#e8edf3]">{p.node}</span>
                               {inherited && (
                                 <span className="text-[11px] text-emerald-700 dark:text-emerald-400">inherited</span>
                               )}
                             </div>
-                            <p className="text-xs text-[#586153] dark:text-[#8ea0b5]">{p.description}</p>
+                            <p className="text-xs text-[#586058] dark:text-[#8b98a9]">{p.description}</p>
                           </div>
                         </label>
                       );
@@ -457,27 +457,27 @@ export default function AccessView({ server, meta, studioRole, onRefresh, onNoti
 
       {subTab === 'accounts' && (
         <div className="space-y-6">
-          <section className="border border-[#d5cebd] dark:border-[#253344] rounded-xl bg-[#fffdf8] dark:bg-[#131c26] p-5 space-y-3 terraria-panel">
-            <h2 className="text-sm font-semibold text-[#1c241d] dark:text-[#e6edf3]">Create TShock user account</h2>
+          <section className="border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] p-5 space-y-3 terraria-panel">
+            <h2 className="text-sm font-semibold text-[#151b17] dark:text-[#e8edf3]">Create TShock user account</h2>
             <form onSubmit={handleCreateAccount} className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
               <input
                 type="text"
                 value={newUser}
                 onChange={(e) => setNewUser(e.target.value)}
                 placeholder="Username"
-                className="md:col-span-4 px-3 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                className="md:col-span-4 px-3 py-2 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
               />
               <input
                 type="password"
                 value={newPass}
                 onChange={(e) => setNewPass(e.target.value)}
                 placeholder="Password (min 4 chars)"
-                className="md:col-span-3 px-3 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                className="md:col-span-3 px-3 py-2 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
               />
               <select
                 value={newGroup}
                 onChange={(e) => setNewGroup(e.target.value)}
-                className="md:col-span-3 px-3 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                className="md:col-span-3 px-3 py-2 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
               >
                 {server.groups.map((g) => (
                   <option key={g.name} value={g.name}>{g.name}</option>
@@ -514,9 +514,9 @@ export default function AccessView({ server, meta, studioRole, onRefresh, onNoti
             </section>
           )}
 
-          <section className="border border-[#d5cebd] dark:border-[#253344] rounded-xl bg-[#fffdf8] dark:bg-[#131c26] overflow-hidden terraria-panel">
-            <div className="px-5 py-3.5 border-b border-[#d5cebd] dark:border-[#253344] flex items-center justify-between">
-              <span className="text-sm font-semibold text-[#1c241d] dark:text-[#e6edf3]">Registered TShock accounts</span>
+          <section className="border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] overflow-hidden terraria-panel">
+            <div className="px-5 py-3.5 border-b border-[#d6d0c4] dark:border-white/10 flex items-center justify-between">
+              <span className="text-sm font-semibold text-[#151b17] dark:text-[#e8edf3]">Registered TShock accounts</span>
               {server.tokens.length > 0 && (
                 <button onClick={handleRevokeAllTokens} className="text-xs font-medium text-rose-600 dark:text-rose-400 hover:underline cursor-pointer">
                   Revoke all {server.tokens.length} tokens
@@ -524,13 +524,13 @@ export default function AccessView({ server, meta, studioRole, onRefresh, onNoti
               )}
             </div>
             {server.users.length === 0 ? (
-              <div className="p-10 text-center text-sm text-[#586153] dark:text-[#8ea0b5]">
+              <div className="p-10 text-center text-sm text-[#586058] dark:text-[#8b98a9]">
                 No user accounts created yet. Add a <span className="font-mono">superadmin</span> account above to generate REST tokens.
               </div>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-sm text-left">
-                  <thead className="border-b border-[#d5cebd] dark:border-[#253344] text-xs text-[#586153] dark:text-[#8ea0b5]">
+                  <thead className="border-b border-[#d6d0c4] dark:border-white/10 text-xs text-[#586058] dark:text-[#8b98a9]">
                     <tr>
                       <th className="px-5 py-3 font-medium">ID</th>
                       <th className="px-5 py-3 font-medium">Username</th>
@@ -539,23 +539,23 @@ export default function AccessView({ server, meta, studioRole, onRefresh, onNoti
                       <th className="px-5 py-3 font-medium text-right">Actions</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#ebe6da] dark:divide-[#1e2a38]">
+                  <tbody className="divide-y divide-[#eae6dd] dark:divide-white/8">
                     {server.users.map((u) => (
                       <tr key={u.id}>
-                        <td className="px-5 py-3 font-mono text-xs tabular-nums text-[#586153] dark:text-[#8ea0b5]">{u.id}</td>
-                        <td className="px-5 py-3 font-medium text-[#1c241d] dark:text-[#e6edf3]">{u.name}</td>
+                        <td className="px-5 py-3 font-mono text-xs tabular-nums text-[#586058] dark:text-[#8b98a9]">{u.id}</td>
+                        <td className="px-5 py-3 font-medium text-[#151b17] dark:text-[#e8edf3]">{u.name}</td>
                         <td className="px-5 py-3">
                           <select
                             value={u.group}
                             onChange={(e) => handleUpdateUserGroup(u.id, e.target.value)}
-                            className="px-2 py-1 text-xs rounded-md border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                            className="px-2 py-1 text-xs rounded-md border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
                           >
                             {server.groups.map((g) => (
                               <option key={g.name} value={g.name}>{g.name}</option>
                             ))}
                           </select>
                         </td>
-                        <td className="px-5 py-3 text-xs text-[#586153] dark:text-[#8ea0b5] tabular-nums">
+                        <td className="px-5 py-3 text-xs text-[#586058] dark:text-[#8b98a9] tabular-nums">
                           {new Date(u.registered).toLocaleDateString()}
                         </td>
                         <td className="px-5 py-3 text-right space-x-3">
@@ -585,14 +585,14 @@ export default function AccessView({ server, meta, studioRole, onRefresh, onNoti
 
       {subTab === 'studio' && (
         <div className="space-y-6">
-          <section className="border border-[#d5cebd] dark:border-[#253344] rounded-xl bg-[#fffdf8] dark:bg-[#131c26] p-5 space-y-3 terraria-panel">
+          <section className="border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] p-5 space-y-3 terraria-panel">
             <div className="flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 text-amber-500" />
-              <h2 className="text-sm font-semibold text-[#1c241d] dark:text-[#e6edf3]">
+              <h2 className="text-sm font-semibold text-[#151b17] dark:text-[#e8edf3]">
                 Web UI studio admins (multi-admin login gate)
               </h2>
             </div>
-            <p className="text-xs text-[#586153] dark:text-[#8ea0b5]">
+            <p className="text-xs text-[#586058] dark:text-[#8b98a9]">
               Control who can sign into TShocker Studio. Only Studio Owners can add or remove accounts.
             </p>
             {studioRole === 'owner' && (
@@ -603,7 +603,7 @@ export default function AccessView({ server, meta, studioRole, onRefresh, onNoti
                   value={newAdminUser}
                   onChange={(e) => setNewAdminUser(e.target.value)}
                   placeholder="Username"
-                  className="md:col-span-4 px-3 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                  className="md:col-span-4 px-3 py-2 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
                 />
                 <input
                   type="password"
@@ -611,12 +611,12 @@ export default function AccessView({ server, meta, studioRole, onRefresh, onNoti
                   value={newAdminPass}
                   onChange={(e) => setNewAdminPass(e.target.value)}
                   placeholder="Password (min 6 chars)"
-                  className="md:col-span-4 px-3 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                  className="md:col-span-4 px-3 py-2 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
                 />
                 <select
                   value={newAdminRole}
                   onChange={(e) => setNewAdminRole(e.target.value as any)}
-                  className="md:col-span-2 px-3 py-2 text-sm rounded-lg border border-[#d5cebd] dark:border-[#2a3b4e] bg-[#f4f1ea] dark:bg-[#0c1218] text-[#1c241d] dark:text-[#e6edf3]"
+                  className="md:col-span-2 px-3 py-2 text-sm rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
                 >
                   <option value="admin">Admin</option>
                   <option value="owner">Owner</option>
@@ -631,19 +631,19 @@ export default function AccessView({ server, meta, studioRole, onRefresh, onNoti
             )}
           </section>
 
-          <section className="border border-[#d5cebd] dark:border-[#253344] rounded-xl bg-[#fffdf8] dark:bg-[#131c26] overflow-hidden terraria-panel">
+          <section className="border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] overflow-hidden terraria-panel">
             {studioAdmins.length === 0 ? (
-              <div className="p-8 text-center text-sm text-[#586153] dark:text-[#8ea0b5]">
+              <div className="p-8 text-center text-sm text-[#586058] dark:text-[#8b98a9]">
                 Currently authenticated via environment passcode override.
               </div>
             ) : (
-              <div className="divide-y divide-[#ebe6da] dark:divide-[#1e2a38]">
+              <div className="divide-y divide-[#eae6dd] dark:divide-white/8">
                 {studioAdmins.map((a) => (
                   <div key={a.id} className="px-5 py-3 flex items-center justify-between text-sm">
                     <div>
-                      <span className="font-semibold text-[#1c241d] dark:text-[#e6edf3]">{a.username}</span>
+                      <span className="font-semibold text-[#151b17] dark:text-[#e8edf3]">{a.username}</span>
                       <span className="ml-2.5 text-xs uppercase font-mono text-amber-700 dark:text-amber-400">{a.role}</span>
-                      <p className="text-xs text-[#586153] dark:text-[#8ea0b5] tabular-nums">
+                      <p className="text-xs text-[#586058] dark:text-[#8b98a9] tabular-nums">
                         Created {new Date(a.createdAt).toLocaleDateString()}
                         {a.lastLoginAt ? ` · Last sign-in ${new Date(a.lastLoginAt).toLocaleString()}` : ''}
                       </p>
