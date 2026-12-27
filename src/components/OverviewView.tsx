@@ -87,8 +87,12 @@ export default function OverviewView({
     return () => es.close();
   }, [server.id, server.engine, server.world.name]);
 
-  // Live TCP port readiness check (proves the game can ACTUALLY connect!)
+  // Live TCP port readiness check (only probes while starting/stopped so live servers aren't spammed with TCP connects)
   useEffect(() => {
+    if (server.runtimeStatus === 'running') {
+      setPortListening(true);
+      return;
+    }
     let active = true;
     const check = () => {
       apiFetch<{ listening: boolean }>(`/api/servers/${server.id}/port-status`)
@@ -96,9 +100,12 @@ export default function OverviewView({
         .catch(() => { if (active) setPortListening(false); });
     };
     check();
-    const timer = setInterval(check, 3500);
+    if (server.runtimeStatus !== 'starting') {
+      return () => { active = false; };
+    }
+    const timer = setInterval(check, 2500);
     return () => { active = false; clearInterval(timer); };
-  }, [server.id, server.status]);
+  }, [server.id, server.runtimeStatus]);
 
   const handleDirectConnect = async () => {
     setConnecting(true);

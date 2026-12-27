@@ -221,7 +221,7 @@ export function toggleInstalledTmlSscMod(serverId: string, enable: boolean): { f
   fs.mkdirSync(modsDir, { recursive: true });
   let files: string[] = [];
   try { files = fs.readdirSync(modsDir).filter((f) => f.toLowerCase().endsWith('.tmod')); } catch {}
-  const sscFile = files.find((f) => /ssc|serversidechar/i.test(f));
+  const sscFile = files.find((f) => /^(ssc|serversidechar(acter)?|server_?side_?char)/i.test(f.replace(/\.tmod$/i, '')));
   if (!sscFile) return { found: false, modName: null };
 
   const modName = sscFile.replace(/\.tmod$/i, '');

@@ -475,7 +475,7 @@ export default function App() {
               TShocker
             </span>
             <span className="font-mono text-[10px] text-[#586058] dark:text-[#6f7e91]">
-              v{meta?.appVersion || '7.6.2'}
+              v{meta?.appVersion || '7.6.3'}
             </span>
           </div>
         </div>
