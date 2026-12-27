@@ -13,6 +13,8 @@ import {
   checkAppRelease,
   checkTModLoaderRelease,
   checkTShockRelease,
+  checkVanillaTerrariaRelease,
+  detectLocalSteamTerrariaVersion,
   readInstalledVersions,
   startAppUpdateDownloadJob,
   startDotnetInstallJob,
@@ -126,12 +128,13 @@ export function createDesktopRoutes() {
   router.put('/servers/:id/engine', (req, res) => {
     const server = appStore.servers.get(String(req.params.id));
     if (!server) return res.status(404).json({ error: 'Server not found.' });
-    const nextEngine: ServerEngine = req.body?.engine === 'tmodloader' ? 'tmodloader' : 'tshock';
+    const nextEngine: ServerEngine =
+      req.body?.engine === 'tmodloader' ? 'tmodloader' : req.body?.engine === 'vanilla' ? 'vanilla' : 'tshock';
     if (processManager.isRunning(server.id)) {
       return res.status(409).json({ error: 'Stop the server before switching its engine.' });
     }
     server.engine = nextEngine;
-    server.addLog('info', 'Engine', `Switched server engine to ${nextEngine === 'tshock' ? 'TShock' : 'tModLoader'}.`);
+    server.addLog('info', 'Engine', `Switched server engine to ${nextEngine === 'vanilla' ? 'Official Terraria' : nextEngine === 'tshock' ? 'TShock' : 'tModLoader'}.`);
     appStore.saveNow();
     return res.json({ server: server.toDetail() });
   });
@@ -140,12 +143,15 @@ export function createDesktopRoutes() {
   router.get('/updates/status', async (req, res) => {
     const force = req.query.force === '1' || req.query.force === 'true';
     const installed = readInstalledVersions();
-    const [tshockRes, tmlRes, appRes] = await Promise.allSettled([
+    const localSteamTerraria = detectLocalSteamTerrariaVersion();
+    const [vanillaRes, tshockRes, tmlRes, appRes] = await Promise.allSettled([
+      checkVanillaTerrariaRelease(force),
       checkTShockRelease(force),
       checkTModLoaderRelease(force),
       checkAppRelease(APP_VERSION, force),
     ]);
 
+    const vanillaLatest = vanillaRes.status === 'fulfilled' ? vanillaRes.value : null;
     const tshockLatest = tshockRes.status === 'fulfilled' ? tshockRes.value : null;
     const tmlLatest = tmlRes.status === 'fulfilled' ? tmlRes.value : null;
     const appCheck =
@@ -153,14 +159,34 @@ export function createDesktopRoutes() {
         ? appRes.value
         : { currentVersion: APP_VERSION, updateAvailable: false, latest: null, error: 'Failed to reach GitHub.' };
 
+    const vanillaInstalled = Boolean(processManager.getEngineExecutable('vanilla'));
     const tshockInstalled = Boolean(processManager.getEngineExecutable('tshock'));
     const tmlInstalled = Boolean(processManager.getEngineExecutable('tmodloader'));
+
+    const effectiveVanillaVer = installed.vanilla.version || localSteamTerraria.version;
+    const tshockMismatch = Boolean(
+      localSteamTerraria.version &&
+        tshockLatest?.terrariaVersion &&
+        localSteamTerraria.version !== tshockLatest.terrariaVersion
+    );
 
     res.json({
       checkedAt: new Date().toISOString(),
       installed,
       dotnetReady: Boolean(processManager.findDotnetExecutable()),
+      localSteamTerrariaVersion: localSteamTerraria.version,
+      tshockVersionMismatch: tshockMismatch,
       engines: {
+        vanilla: {
+          installedOnDisk: vanillaInstalled,
+          installedVersion: effectiveVanillaVer,
+          installedTerrariaVersion: effectiveVanillaVer,
+          latest: vanillaLatest,
+          updateAvailable: Boolean(
+            vanillaInstalled && vanillaLatest && effectiveVanillaVer && effectiveVanillaVer !== vanillaLatest.version
+          ),
+          error: vanillaRes.status === 'rejected' ? String(vanillaRes.reason?.message || vanillaRes.reason) : null,
+        },
         tshock: {
           installedOnDisk: tshockInstalled,
           installedVersion: installed.tshock.version,
@@ -188,7 +214,8 @@ export function createDesktopRoutes() {
 
   router.post('/updates/server/install', async (req, res) => {
     try {
-      const engine: ServerEngine = req.body?.engine === 'tmodloader' ? 'tmodloader' : 'tshock';
+      const engine: ServerEngine =
+        req.body?.engine === 'tmodloader' ? 'tmodloader' : req.body?.engine === 'vanilla' ? 'vanilla' : 'tshock';
       const { jobId, release } = await startServerEngineInstallOrUpdateJob(engine, appStore.listServers());
       appStore.saveNow();
       res.status(202).json({ jobId, release });
@@ -397,7 +424,8 @@ export function createDesktopRoutes() {
     if (!server) return res.status(404).json({ error: 'Server not found.' });
 
     const port = Number(server.settings.ServerPort) || 7777;
-    const engine: ServerEngine = server.engine === 'tmodloader' ? 'tmodloader' : 'tshock';
+    const engine: ServerEngine =
+      server.engine === 'tmodloader' ? 'tmodloader' : server.engine === 'vanilla' ? 'vanilla' : 'tshock';
     const steamAppId = engine === 'tmodloader' ? '1281930' : '105600';
     const steamUri = `steam://run/${steamAppId}`;
 

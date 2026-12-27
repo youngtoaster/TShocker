@@ -1,4 +1,4 @@
-export type ServerEngine = 'tshock' | 'tmodloader';
+export type ServerEngine = 'tshock' | 'tmodloader' | 'vanilla';
 export type RuntimeStatus = 'stopped' | 'starting' | 'running' | 'stopping' | 'crashed';
 
 export type NavTab =
@@ -162,12 +162,16 @@ export interface EngineUpdateStatus {
 export interface UpdateStatusResponse {
   checkedAt: string;
   dotnetReady: boolean;
+  localSteamTerrariaVersion?: string | null;
+  tshockVersionMismatch?: boolean;
   installed: {
+    vanilla?: { version: string | null; terrariaVersion: string | null; installedAt: string | null };
     tshock: { version: string | null; terrariaVersion: string | null; installedAt: string | null };
     tmodloader: { version: string | null; terrariaVersion: string | null; installedAt: string | null };
     dotnet: { version: string | null; installedAt: string | null };
   };
   engines: {
+    vanilla?: EngineUpdateStatus;
     tshock: EngineUpdateStatus;
     tmodloader: EngineUpdateStatus;
   };

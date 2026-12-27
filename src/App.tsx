@@ -429,7 +429,7 @@ export default function App() {
               TShocker
             </span>
             <span className="font-mono text-[10px] text-[#586058] dark:text-[#6f7e91]">
-              v{meta?.appVersion || '7.3.0'}
+              v{meta?.appVersion || '7.4.0'}
             </span>
           </div>
         </div>
@@ -480,7 +480,7 @@ export default function App() {
             />
             <span>{activeServer.status === 'running' ? 'Online' : 'Stopped'}</span>
             <span>·</span>
-            <span>{activeServer.engine === 'tmodloader' ? 'tModLoader' : 'TShock'}</span>
+            <span>{activeServer.engine === 'vanilla' ? 'Official Terraria' : activeServer.engine === 'tmodloader' ? 'tModLoader' : 'TShock'}</span>
           </div>
         )}
       </div>

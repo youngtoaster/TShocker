@@ -57,13 +57,14 @@ export default function UpdatesView({
     }
   };
 
-  const handleInstallEngine = async (engine: 'tshock' | 'tmodloader') => {
+  const handleInstallEngine = async (engine: 'vanilla' | 'tshock' | 'tmodloader') => {
     try {
       await apiFetch('/api/updates/server/install', {
         method: 'POST',
         body: JSON.stringify({ engine }),
       });
-      onNotify(`Started ${engine === 'tshock' ? 'TShock' : 'tModLoader'} download. Watch progress below.`);
+      const label = engine === 'vanilla' ? 'Official Terraria' : engine === 'tshock' ? 'TShock' : 'tModLoader';
+      onNotify(`Started ${label} sync/update. Watch progress below.`);
     } catch (err: any) {
       onNotify(err.message, 'error');
     }
@@ -95,6 +96,9 @@ export default function UpdatesView({
   const appJob = jobs.find((j) => j.kind === 'app-update' && j.status === 'running');
   const appReadyJob = jobs.find(
     (j) => j.kind === 'app-update' && j.status === 'done' && j.meta?.readyToInstall && j.meta?.installerPath
+  );
+  const vanillaJob = jobs.find(
+    (j) => (j.kind === 'server-install' || j.kind === 'server-update') && j.meta?.engine === 'vanilla' && j.status === 'running'
   );
   const tshockJob = jobs.find(
     (j) => (j.kind === 'server-install' || j.kind === 'server-update') && j.meta?.engine === 'tshock' && j.status === 'running'
@@ -134,7 +138,7 @@ export default function UpdatesView({
                 TShocker desktop app
               </h2>
               <span className="font-mono text-xs text-[#586058] dark:text-[#8b98a9]">
-                v{updates?.app.currentVersion || '7.3.0'}
+                v{updates?.app.currentVersion || '7.4.0'}
               </span>
               {updates?.app.updateAvailable ? (
                 <span className="text-xs font-medium text-amber-600 dark:text-amber-400">
@@ -203,7 +207,50 @@ export default function UpdatesView({
       </section>
 
       {/* Terraria Dedicated Server Engines */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        {/* Official Vanilla Terraria */}
+        <section className="rounded-xl border border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7] dark:bg-[#131922] p-5 flex flex-col gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-display text-lg font-semibold text-[#151b17] dark:text-[#e8edf3]">
+                Official Terraria
+              </h2>
+              <span className="text-xs font-mono text-emerald-600 dark:text-emerald-400">
+                {updates?.engines.vanilla?.installedOnDisk
+                  ? `v${updates.engines.vanilla.installedVersion || 'ready'}`
+                  : 'Not installed'}
+              </span>
+            </div>
+            <p className="text-xs text-[#586058] dark:text-[#8b98a9]">
+              Matches the latest Steam Terraria client from <span className="font-mono">terraria.org</span> (auto-syncs from Steam if installed).
+            </p>
+          </div>
+          {updates?.engines.vanilla?.latest && (
+            <div className="rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] p-3 text-xs space-y-1 tabular-nums">
+              <div className="flex justify-between">
+                <span className="text-[#586058] dark:text-[#8b98a9]">Latest official</span>
+                <span className="font-mono text-[#151b17] dark:text-[#e8edf3]">{updates.engines.vanilla.latest.tag}</span>
+              </div>
+              {updates.localSteamTerrariaVersion && (
+                <div className="flex justify-between">
+                  <span className="text-[#586058] dark:text-[#8b98a9]">Your Steam client</span>
+                  <span className="font-mono text-emerald-600 dark:text-emerald-400">v{updates.localSteamTerrariaVersion}</span>
+                </div>
+              )}
+            </div>
+          )}
+          <div className="mt-auto">
+            <button
+              onClick={() => handleInstallEngine('vanilla')}
+              disabled={Boolean(vanillaJob)}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-emerald-700 hover:bg-emerald-600 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white cursor-pointer disabled:opacity-50"
+            >
+              {vanillaJob ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+              {updates?.engines.vanilla?.installedOnDisk ? 'Sync / update latest Terraria' : 'Install latest Terraria'}
+            </button>
+          </div>
+        </section>
+
         {/* TShock */}
         <section className="rounded-xl border border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7] dark:bg-[#131922] p-5 flex flex-col gap-4">
           <div className="space-y-1">

@@ -131,8 +131,18 @@ export default function OverviewView({
     }
   };
 
-  const engineState = server.engine === 'tmodloader' ? updates?.engines.tmodloader : updates?.engines.tshock;
-  const engineLabel = server.engine === 'tmodloader' ? 'tModLoader' : 'TShock';
+  const engineState =
+    server.engine === 'vanilla'
+      ? updates?.engines.vanilla
+      : server.engine === 'tmodloader'
+      ? updates?.engines.tmodloader
+      : updates?.engines.tshock;
+  const engineLabel =
+    server.engine === 'vanilla'
+      ? `Terraria ${updates?.localSteamTerrariaVersion || updates?.engines.vanilla?.installedVersion || ''}`.trim()
+      : server.engine === 'tmodloader'
+      ? 'tModLoader'
+      : 'TShock';
   const difficultyLabel = ['Classic', 'Expert', 'Master', 'Journey'][parsedWorld?.gameMode ?? server.world.difficulty] || 'Classic';
   const recentLogs = server.logs.slice(-8).reverse();
   const defeatedBosses = parsedWorld ? parsedWorld.bosses.filter((b) => b.defeated).length : 0;
@@ -365,6 +375,41 @@ export default function OverviewView({
           </div>
         </div>
       </section>
+
+      {server.engine === 'tshock' && updates?.tshockVersionMismatch && updates.localSteamTerrariaVersion && (
+        <div className="rounded-xl border border-amber-500/45 bg-amber-50 dark:bg-amber-500/12 px-5 py-4 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950 dark:text-amber-100">
+          <div className="max-w-2xl space-y-0.5">
+            <p className="font-semibold">
+              Version mismatch: Your Steam Terraria is v{updates.localSteamTerrariaVersion}, but TShock latest is v{updates.engines.tshock.latest?.terrariaVersion || '1.4.5.8'}
+            </p>
+            <p className="opacity-90">
+              Pryaxis hasn&apos;t released TShock for Terraria {updates.localSteamTerrariaVersion} yet. Switch to Official Terraria {updates.localSteamTerrariaVersion} to connect and play right now using your existing world.
+            </p>
+          </div>
+          <button
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                if (server.status === 'running') {
+                  await apiFetch(`/api/servers/${server.id}/power`, { method: 'POST', body: JSON.stringify({ action: 'stop' }) });
+                }
+                await apiFetch(`/api/servers/${server.id}/engine`, { method: 'PUT', body: JSON.stringify({ engine: 'vanilla' }) });
+                onNotify(`Switched to Official Terraria v${updates.localSteamTerrariaVersion}! Starting server...`);
+                await apiFetch(`/api/servers/${server.id}/power`, { method: 'POST', body: JSON.stringify({ action: 'start' }) });
+                onRefresh();
+              } catch (err: any) {
+                onNotify(err.message, 'error');
+              } finally {
+                setBusy(false);
+              }
+            }}
+            className="px-4 py-2 rounded-lg font-medium bg-emerald-700 hover:bg-emerald-600 text-white cursor-pointer whitespace-nowrap disabled:opacity-50"
+          >
+            Switch to Terraria {updates.localSteamTerrariaVersion} &amp; start
+          </button>
+        </div>
+      )}
 
       {/* Engine Missing Banner — 1-click Express Setup */}
       {engineState && !engineState.installedOnDisk && server.mode !== 'remote' && (
@@ -740,10 +785,20 @@ export default function OverviewView({
 
           <section className="border border-[#d6d0c4] dark:border-white/10 rounded-xl bg-[#fbfaf7] dark:bg-[#131922] p-5 space-y-3">
             <h2 className="text-sm font-semibold text-[#151b17] dark:text-[#e8edf3]">Engine &amp; shortcuts</h2>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-3 gap-1.5">
+              <button
+                onClick={() => handleSwitchEngine('vanilla')}
+                className={`px-2 py-2 text-[11px] font-medium rounded-lg border cursor-pointer ${
+                  server.engine === 'vanilla'
+                    ? 'border-emerald-600 bg-emerald-600/12 text-emerald-700 dark:text-emerald-300'
+                    : 'border-[#d6d0c4] dark:border-white/10 text-[#586058] dark:text-[#8b98a9]'
+                }`}
+              >
+                Official
+              </button>
               <button
                 onClick={() => handleSwitchEngine('tshock')}
-                className={`px-3 py-2 text-xs font-medium rounded-lg border cursor-pointer ${
+                className={`px-2 py-2 text-[11px] font-medium rounded-lg border cursor-pointer ${
                   server.engine === 'tshock'
                     ? 'border-emerald-600 bg-emerald-600/12 text-emerald-700 dark:text-emerald-300'
                     : 'border-[#d6d0c4] dark:border-white/10 text-[#586058] dark:text-[#8b98a9]'
@@ -753,7 +808,7 @@ export default function OverviewView({
               </button>
               <button
                 onClick={() => handleSwitchEngine('tmodloader')}
-                className={`px-3 py-2 text-xs font-medium rounded-lg border cursor-pointer ${
+                className={`px-2 py-2 text-[11px] font-medium rounded-lg border cursor-pointer ${
                   server.engine === 'tmodloader'
                     ? 'border-emerald-600 bg-emerald-600/12 text-emerald-700 dark:text-emerald-300'
                     : 'border-[#d6d0c4] dark:border-white/10 text-[#586058] dark:text-[#8b98a9]'

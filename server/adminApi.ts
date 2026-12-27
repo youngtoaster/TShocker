@@ -286,7 +286,7 @@ export function createAdminApiRouter() {
       const preset = body.presetId ? getPresetById(String(body.presetId)) : undefined;
       const server = appStore.createServer({
         name,
-        engine: body.engine === 'tmodloader' ? 'tmodloader' : 'tshock',
+        engine: body.engine === 'tmodloader' ? 'tmodloader' : body.engine === 'vanilla' ? 'vanilla' : 'tshock',
         worldName: body.worldName ? String(body.worldName).trim() : undefined,
         port: Number.parseInt(body.port, 10) || 7777,
         restPort: Number.parseInt(body.restPort, 10) || 7878,

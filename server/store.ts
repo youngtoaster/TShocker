@@ -8,7 +8,7 @@ import type { ServerPreset } from './presets.ts';
 import { getDataRoot } from './paths.ts';
 import { processManager, type ServerEngine } from './processManager.ts';
 
-export const APP_VERSION = '7.3.1';
+export const APP_VERSION = '7.4.0';
 export const TSHOCK_VERSION = '6.2.1';
 export const TERRARIA_VERSION = '1.4.5.8';
 
@@ -397,7 +397,7 @@ export class ServerInstance {
 
     this.id = opts.id || crypto.randomUUID();
     this.name = opts.name;
-    this.engine = opts.engine === 'tmodloader' ? 'tmodloader' : 'tshock';
+    this.engine = opts.engine === 'tmodloader' ? 'tmodloader' : opts.engine === 'vanilla' ? 'vanilla' : 'tshock';
     this.mode = opts.mode || 'managed';
     this.remoteUrl = opts.remoteUrl || '';
     this.remoteToken = opts.remoteToken || '';
@@ -708,7 +708,7 @@ export class ServerInstance {
     const s = new ServerInstance({
       id: String(data.id),
       name: String(data.name || 'TShock Server'),
-      engine: data.engine === 'tmodloader' ? 'tmodloader' : 'tshock',
+      engine: data.engine === 'tmodloader' ? 'tmodloader' : data.engine === 'vanilla' ? 'vanilla' : 'tshock',
       worldName: String(data.world?.name || 'TerrariaWorld'),
       port: Number(data.settings?.ServerPort || data.install?.port || 7777),
       restPort: Number(data.settings?.RestApiPort || data.install?.restPort || 7878),

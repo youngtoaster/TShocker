@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { getDotnetDir, getEngineDir, getInstalledVersionsFile, getUpdatesDir } from './paths.ts';
@@ -6,6 +7,11 @@ import { processManager, type ServerEngine } from './processManager.ts';
 import type { ServerInstance } from './store.ts';
 
 export interface InstalledVersions {
+  vanilla: {
+    version: string | null;
+    terrariaVersion: string | null;
+    installedAt: string | null;
+  };
   tshock: {
     version: string | null;
     terrariaVersion: string | null;
@@ -37,6 +43,7 @@ export interface RemoteReleaseInfo {
 }
 
 const DEFAULT_INSTALLED: InstalledVersions = {
+  vanilla: { version: null, terrariaVersion: null, installedAt: null },
   tshock: { version: null, terrariaVersion: null, installedAt: null },
   tmodloader: { version: null, terrariaVersion: null, installedAt: null },
   dotnet: { version: null, installedAt: null },
@@ -48,6 +55,7 @@ export function readInstalledVersions(): InstalledVersions {
     if (!fs.existsSync(file)) return structuredClone(DEFAULT_INSTALLED);
     const data = JSON.parse(fs.readFileSync(file, 'utf8'));
     return {
+      vanilla: { ...DEFAULT_INSTALLED.vanilla, ...(data.vanilla || {}) },
       tshock: { ...DEFAULT_INSTALLED.tshock, ...(data.tshock || {}) },
       tmodloader: { ...DEFAULT_INSTALLED.tmodloader, ...(data.tmodloader || {}) },
       dotnet: { ...DEFAULT_INSTALLED.dotnet, ...(data.dotnet || {}) },
@@ -55,6 +63,70 @@ export function readInstalledVersions(): InstalledVersions {
   } catch {
     return structuredClone(DEFAULT_INSTALLED);
   }
+}
+
+export function detectLocalSteamTerrariaVersion(): {
+  version: string | null;
+  installDir: string | null;
+  serverExe: string | null;
+} {
+  if (process.platform !== 'win32') return { version: null, installDir: null, serverExe: null };
+  const candidates = [
+    'C:\\Program Files (x86)\\Steam\\steamapps\\common\\Terraria',
+    'C:\\Program Files\\Steam\\steamapps\\common\\Terraria',
+    'D:\\SteamLibrary\\steamapps\\common\\Terraria',
+    'E:\\SteamLibrary\\steamapps\\common\\Terraria',
+  ];
+  for (const dir of candidates) {
+    const clientExe = path.join(dir, 'Terraria.exe');
+    const serverExe = path.join(dir, 'TerrariaServer.exe');
+    if (fs.existsSync(clientExe)) {
+      let version: string | null = null;
+      try {
+        const out = execFileSync(
+          'powershell.exe',
+          ['-NoProfile', '-Command', `(Get-Item '${clientExe.replace(/'/g, "''")}').VersionInfo.ProductVersion`],
+          { windowsHide: true, timeout: 4000, encoding: 'utf8' }
+        ).trim();
+        if (/^\d+\.\d+\.\d+/.test(out)) version = out;
+      } catch {}
+      return { version, installDir: dir, serverExe: fs.existsSync(serverExe) ? serverExe : null };
+    }
+  }
+  return { version: null, installDir: null, serverExe: null };
+}
+
+export async function checkVanillaTerrariaRelease(force = false): Promise<RemoteReleaseInfo> {
+  const cached = releaseCache.get('vanilla');
+  if (!force && cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.data;
+
+  const res = await fetch('https://terraria.org/api/get/dedicated-servers-names', {
+    headers: { 'User-Agent': 'TShocker-Desktop/7.4.0' },
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) throw new Error(`terraria.org returned HTTP ${res.status}`);
+  const names: string[] = await res.json();
+  const zipName = String(names?.[0] || '').trim();
+  if (!zipName) throw new Error('No official Terraria dedicated server archive found.');
+
+  // terraria-server-1462.zip -> 1.4.6.2
+  const digits = zipName.match(/(\d)(\d)(\d)(\d)/);
+  const version = digits ? `${digits[1]}.${digits[2]}.${digits[3]}.${digits[4]}` : zipName;
+  const info: RemoteReleaseInfo = {
+    engine: 'vanilla',
+    version,
+    tag: `v${version}`,
+    name: `Official Terraria Dedicated Server ${version}`,
+    terrariaVersion: version,
+    publishedAt: new Date().toISOString(),
+    htmlUrl: 'https://terraria.org/',
+    notes: 'Official Re-Logic Windows dedicated server matching the latest Steam Terraria update.',
+    assetName: zipName,
+    assetUrl: `https://terraria.org/api/download/pc-dedicated-server/${zipName}`,
+    assetSize: 0,
+  };
+  releaseCache.set('vanilla', { at: Date.now(), data: info });
+  return info;
 }
 
 export function writeInstalledVersions(v: InstalledVersions) {
@@ -267,16 +339,20 @@ export async function startServerEngineInstallOrUpdateJob(
   engine: ServerEngine,
   servers: ServerInstance[]
 ): Promise<{ jobId: string; release: RemoteReleaseInfo }> {
-  const release = engine === 'tshock' ? await checkTShockRelease(true) : await checkTModLoaderRelease(true);
+  const release =
+    engine === 'vanilla'
+      ? await checkVanillaTerrariaRelease(true)
+      : engine === 'tshock'
+      ? await checkTShockRelease(true)
+      : await checkTModLoaderRelease(true);
   if (!release.assetUrl) {
     throw new Error(`No downloadable Windows release archive found for ${engine} ${release.tag}.`);
   }
 
   const installed = readInstalledVersions();
+  const engineTitle = engine === 'vanilla' ? 'Official Terraria' : engine === 'tshock' ? 'TShock' : 'tModLoader';
   const isUpdate = Boolean(installed[engine].version);
-  const label = isUpdate
-    ? `Update ${engine === 'tshock' ? 'TShock' : 'tModLoader'} to ${release.tag}`
-    : `Install ${engine === 'tshock' ? 'TShock' : 'tModLoader'} ${release.tag}`;
+  const label = isUpdate ? `Update ${engineTitle} to ${release.tag}` : `Install ${engineTitle} ${release.tag}`;
 
   const job = jobManager.create(isUpdate ? 'server-update' : 'server-install', label, {
     engine,
@@ -285,10 +361,7 @@ export async function startServerEngineInstallOrUpdateJob(
   });
 
   (async () => {
-    const affectedServers = servers.filter((s) => {
-      const sEngine: ServerEngine = (s as any).engine === 'tmodloader' ? 'tmodloader' : 'tshock';
-      return sEngine === engine && processManager.isRunning(s.id);
-    });
+    const affectedServers = servers.filter((s) => s.engine === engine && processManager.isRunning(s.id));
 
     try {
       // 1. Gracefully stop running servers on this engine
@@ -300,7 +373,49 @@ export async function startServerEngineInstallOrUpdateJob(
         }
       }
 
-      // 2. Ensure portable .NET runtime for TShock if neither system nor portable is present
+      // 2. For Official Vanilla: if local Steam TerrariaServer.exe already matches exact version, sync instantly!
+      const engineDir = getEngineDir(engine);
+      if (engine === 'vanilla') {
+        const local = detectLocalSteamTerrariaVersion();
+        if (local.installDir && local.serverExe && local.version === release.version) {
+          job.update({ phase: `Syncing official TerrariaServer ${local.version} from Steam...`, percent: 25 });
+          fs.copyFileSync(local.serverExe, path.join(engineDir, 'TerrariaServer.exe'));
+          // Copy required runtime DLLs/XML if present alongside TerrariaServer.exe
+          const copyEntries = fs.readdirSync(local.installDir);
+          let idx = 0;
+          for (const name of copyEntries) {
+            if (/\.(dll|xml|json)$/i.test(name) || name === 'steam_appid.txt') {
+              const src = path.join(local.installDir, name);
+              if (fs.statSync(src).isFile()) {
+                fs.copyFileSync(src, path.join(engineDir, name));
+              }
+            }
+            idx += 1;
+            if (idx % 5 === 0) {
+              job.update({
+                phase: `Syncing runtime files (${idx}/${copyEntries.length})...`,
+                percent: 25 + (idx / Math.max(1, copyEntries.length)) * 65,
+                currentItem: name,
+              });
+            }
+          }
+          const versions = readInstalledVersions();
+          versions.vanilla = {
+            version: release.version,
+            terrariaVersion: release.version,
+            installedAt: new Date().toISOString(),
+          };
+          writeInstalledVersions(versions);
+          if (affectedServers.length > 0) {
+            job.update({ phase: 'Restarting servers...', percent: 95 });
+            for (const s of affectedServers) processManager.start(s);
+          }
+          job.done(`Official Terraria Dedicated Server v${release.version} synced from Steam.`);
+          return;
+        }
+      }
+
+      // 3. Ensure portable .NET runtime for TShock if neither system nor portable is present
       if (engine === 'tshock' && !processManager.findDotnetExecutable()) {
         const dotnetVer = '9.0.4';
         const dotnetUrl = `https://dotnetcli.azureedge.net/dotnet/Runtime/${dotnetVer}/dotnet-runtime-${dotnetVer}-win-x64.zip`;
@@ -361,9 +476,13 @@ export async function startServerEngineInstallOrUpdateJob(
       });
 
       // 4. Extract over engine directory while preserving user data folders
-      const engineDir = getEngineDir(engine);
-      job.update({ phase: `Extracting ${engine === 'tshock' ? 'TShock' : 'tModLoader'}...`, percent: 80, speedBps: 0, etaSeconds: null });
-      await extractZipWithProgress(zipPath, engineDir, {
+      const extractRoot = engine === 'vanilla' ? path.join(getUpdatesDir(), 'vanilla-extract') : engineDir;
+      if (engine === 'vanilla') {
+        fs.rmSync(extractRoot, { recursive: true, force: true });
+        fs.mkdirSync(extractRoot, { recursive: true });
+      }
+      job.update({ phase: `Extracting ${engineTitle}...`, percent: 80, speedBps: 0, etaSeconds: null });
+      await extractZipWithProgress(zipPath, extractRoot, {
         signal: job.signal,
         skipPaths: ['worlds', 'tshock/config.json', 'tshock/tshock.sqlite', 'Mods'],
         onProgress: (info) => {
@@ -374,6 +493,25 @@ export async function startServerEngineInstallOrUpdateJob(
           });
         },
       });
+      if (engine === 'vanilla') {
+        // Locate Windows subfolder inside Re-Logic zip and copy into runtimes/vanilla
+        const winSub = path.join(extractRoot, release.version.replace(/\./g, ''), 'Windows');
+        const findWinDir = (cur: string, depth: number): string | null => {
+          if (depth > 3 || !fs.existsSync(cur)) return null;
+          if (fs.existsSync(path.join(cur, 'TerrariaServer.exe'))) return cur;
+          for (const e of fs.readdirSync(cur, { withFileTypes: true })) {
+            if (e.isDirectory()) {
+              const found = findWinDir(path.join(cur, e.name), depth + 1);
+              if (found) return found;
+            }
+          }
+          return null;
+        };
+        const sourceDir = fs.existsSync(path.join(winSub, 'TerrariaServer.exe')) ? winSub : findWinDir(extractRoot, 0);
+        if (!sourceDir) throw new Error('Could not find TerrariaServer.exe inside the official archive.');
+        fs.cpSync(sourceDir, engineDir, { recursive: true, force: true });
+        fs.rmSync(extractRoot, { recursive: true, force: true });
+      }
 
       try { fs.unlinkSync(zipPath); } catch {}
 

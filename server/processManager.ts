@@ -13,7 +13,10 @@ export function checkTcpPortOpen(port: number, host = '127.0.0.1', timeoutMs = 8
     const done = (ok: boolean) => {
       if (settled) return;
       settled = true;
-      sock.destroy();
+      if (ok) {
+        try { sock.end(); } catch {}
+      }
+      setTimeout(() => { try { sock.destroy(); } catch {} }, 25);
       resolve(ok);
     };
     sock.setTimeout(timeoutMs);
@@ -24,7 +27,7 @@ export function checkTcpPortOpen(port: number, host = '127.0.0.1', timeoutMs = 8
   });
 }
 
-export type ServerEngine = 'tshock' | 'tmodloader';
+export type ServerEngine = 'tshock' | 'tmodloader' | 'vanilla';
 export type RuntimeStatus = 'stopped' | 'starting' | 'running' | 'stopping' | 'crashed';
 
 interface ManagedProcess {
@@ -88,6 +91,18 @@ class ProcessManager extends EventEmitter {
   }
 
   getEngineExecutable(engine: ServerEngine): { cmd: string; args: string[]; cwd: string } | null {
+    if (engine === 'vanilla') {
+      const dir = getEngineDir('vanilla');
+      const exe = path.join(dir, process.platform === 'win32' ? 'TerrariaServer.exe' : 'TerrariaServer');
+      if (fs.existsSync(exe)) return { cmd: exe, args: [], cwd: dir };
+      // Check Steam install fallback directly so it works immediately
+      const steamServer = 'C:\\Program Files (x86)\\Steam\\steamapps\\common\\Terraria\\TerrariaServer.exe';
+      if (process.platform === 'win32' && fs.existsSync(steamServer)) {
+        return { cmd: steamServer, args: [], cwd: path.dirname(steamServer) };
+      }
+      return null;
+    }
+
     if (engine === 'tshock') {
       const dir = getEngineDir('tshock');
       const exe = path.join(dir, process.platform === 'win32' ? 'TShock.Server.exe' : 'TShock.Server');
@@ -144,13 +159,16 @@ class ProcessManager extends EventEmitter {
       return { ok: false, error: 'Server process is already running.' };
     }
 
-    const engine: ServerEngine = (server as any).engine === 'tmodloader' ? 'tmodloader' : 'tshock';
+    const engine: ServerEngine =
+      server.engine === 'tmodloader' ? 'tmodloader' : server.engine === 'vanilla' ? 'vanilla' : 'tshock';
     const spec = this.getEngineExecutable(engine);
     if (!spec) {
       return {
         ok: false,
         error:
-          engine === 'tshock'
+          engine === 'vanilla'
+            ? 'Official Terraria Dedicated Server is not installed yet. Click "Install latest Terraria" in Updates & runtime.'
+            : engine === 'tshock'
             ? 'TShock dedicated server is not installed yet. Click "Install / Update Server" first.'
             : 'tModLoader dedicated server is not installed yet. Click "Install / Update Server" first.',
       };
@@ -162,7 +180,9 @@ class ProcessManager extends EventEmitter {
     const worldFile = path.join(serverDir, 'worlds', `${server.world.name.replace(/[^a-zA-Z0-9_-]/g, '_')}.wld`);
     const launchArgs: string[] = [...spec.args];
 
-    if (engine === 'tshock') {
+    if (engine === 'vanilla') {
+      launchArgs.push('-config', path.join(serverDir, 'serverconfig.txt'));
+    } else if (engine === 'tshock') {
       launchArgs.push(
         '-port',
         String(server.settings.ServerPort || 7777),
@@ -214,7 +234,8 @@ class ProcessManager extends EventEmitter {
       env.PATH = `${dotnetRoot}${path.delimiter}${env.PATH || ''}`;
     }
 
-    server.addLog('info', engine === 'tshock' ? 'TShock' : 'tModLoader', `Launching headless server on port ${server.settings.ServerPort}...`);
+    const sourceLabel = engine === 'tshock' ? 'TShock' : engine === 'vanilla' ? 'Terraria' : 'tModLoader';
+    server.addLog('info', sourceLabel, `Launching headless server on port ${server.settings.ServerPort}...`);
 
     const child = spawn(spec.cmd, launchArgs, {
       cwd: spec.cwd,
@@ -295,7 +316,7 @@ class ProcessManager extends EventEmitter {
             continue;
           }
         }
-        server.addLog(level, engine === 'tshock' ? 'TShock' : 'tModLoader', line);
+        server.addLog(level, sourceLabel, line);
         this.emit('log', { serverId: server.id, level, line, ts: new Date().toISOString() });
       }
     };

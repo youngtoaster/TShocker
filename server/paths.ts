@@ -14,7 +14,7 @@ export function getRuntimesDir(): string {
   return dir;
 }
 
-export function getEngineDir(engine: 'tshock' | 'tmodloader'): string {
+export function getEngineDir(engine: 'tshock' | 'tmodloader' | 'vanilla'): string {
   const dir = path.join(getRuntimesDir(), engine);
   fs.mkdirSync(dir, { recursive: true });
   return dir;
