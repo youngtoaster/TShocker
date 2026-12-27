@@ -115,7 +115,9 @@ export type JobKind =
   | 'modpack-update'
   | 'steamcmd-install'
   | 'app-update'
-  | 'backup';
+  | 'backup'
+  | 'server-start'
+  | 'server-stop';
 
 export interface JobState {
   id: string;

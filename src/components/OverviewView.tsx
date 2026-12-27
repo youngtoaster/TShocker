@@ -20,8 +20,9 @@ import {
   ExternalLink,
   Gamepad2,
   Download,
+  Loader2,
 } from 'lucide-react';
-import type { NavTab, NetworkInfo, ParsedWorldMeta, ServerDetail, ServerEngine, UpdateStatusResponse } from '../types';
+import type { JobState, NavTab, NetworkInfo, ParsedWorldMeta, ServerDetail, ServerEngine, UpdateStatusResponse } from '../types';
 import { apiFetch, copyToClipboard, formatWorldTime, openExternalUrl } from '../lib/api';
 import heroDay from '../assets/images/terraria_hero_day_1798339745746.jpg';
 import heroNight from '../assets/images/terraria_hero_night_1798339745834.jpg';
@@ -30,6 +31,7 @@ interface OverviewViewProps {
   server: ServerDetail;
   dark: boolean;
   updates: UpdateStatusResponse | null;
+  jobs: JobState[];
   onRefresh: () => void;
   onNavigate: (tab: NavTab) => void;
   onNotify: (msg: string, type?: 'success' | 'error') => void;
@@ -40,6 +42,7 @@ export default function OverviewView({
   server,
   dark,
   updates,
+  jobs,
   onRefresh,
   onNavigate,
   onNotify,
@@ -48,6 +51,7 @@ export default function OverviewView({
   const [broadcastMsg, setBroadcastMsg] = useState('');
   const [busy, setBusy] = useState(false);
   const [connecting, setConnecting] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [portListening, setPortListening] = useState<boolean | null>(null);
   const [netInfo, setNetInfo] = useState<NetworkInfo | null>(null);
   const [parsedWorld, setParsedWorld] = useState<ParsedWorldMeta | null>(null);
@@ -168,14 +172,18 @@ export default function OverviewView({
     onNotify(`Copied ${text}`);
   };
 
-  const runPower = async (action: 'start' | 'stop' | 'restart' | 'reload') => {
+  const runPower = async (action: 'start' | 'stop' | 'force-stop' | 'restart' | 'reload') => {
     setBusy(true);
     try {
       await apiFetch(`/api/servers/${server.id}/power`, {
         method: 'POST',
         body: JSON.stringify({ action }),
       });
-      onNotify(`Server ${action} complete.`);
+      if (action === 'stop') onNotify('Stopping server — saving world...');
+      else if (action === 'force-stop') onNotify('Force stopping server...');
+      else if (action === 'restart') onNotify('Restarting server...');
+      else if (action === 'start') onNotify('Starting server — watch progress above.');
+      else onNotify(`Server ${action} complete.`);
       onRefresh();
     } catch (err: any) {
       onNotify(err.message, 'error');
@@ -183,6 +191,34 @@ export default function OverviewView({
       setBusy(false);
     }
   };
+
+  const activePowerJob = jobs.find(
+    (j) =>
+      (j.kind === 'server-start' || j.kind === 'server-stop') &&
+      j.status === 'running' &&
+      j.meta?.serverId === server.id
+  );
+  const showPowerProgress =
+    Boolean(activePowerJob) || server.runtimeStatus === 'starting' || server.runtimeStatus === 'stopping';
+  const isStopping = activePowerJob?.kind === 'server-stop' || server.runtimeStatus === 'stopping';
+  const powerPercent = activePowerJob ? activePowerJob.percent : isStopping ? 35 : 15;
+  const powerPhase = activePowerJob
+    ? activePowerJob.phase
+    : isStopping
+    ? 'Saving world & shutting down...'
+    : `Starting ${engineLabel}...`;
+
+  useEffect(() => {
+    if (!showPowerProgress) {
+      setElapsedSec(0);
+      return;
+    }
+    const startTs = activePowerJob ? new Date(activePowerJob.startedAt).getTime() : Date.now();
+    const tick = () => setElapsedSec(Math.max(0, (Date.now() - startTs) / 1000));
+    tick();
+    const timer = setInterval(tick, 200);
+    return () => clearInterval(timer);
+  }, [showPowerProgress, activePowerJob?.id]);
 
   const runWorldAction = async (action: string, label: string) => {
     setBusy(true);
@@ -389,6 +425,39 @@ export default function OverviewView({
             </button>
           </div>
         </div>
+
+        {showPowerProgress && (
+          <div className="relative z-10 px-6 pb-5 sm:px-8">
+            <div className="rounded-xl border border-white/20 bg-black/55 backdrop-blur-md px-4 py-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="inline-flex items-center gap-2 font-medium text-white min-w-0">
+                  <Loader2 className={`w-3.5 h-3.5 animate-spin shrink-0 ${isStopping ? 'text-amber-300' : 'text-emerald-300'}`} />
+                  <span className="truncate">{powerPhase}</span>
+                </span>
+                <div className="flex items-center gap-3 shrink-0">
+                  <span className="font-mono text-[11px] text-slate-300 tabular-nums">
+                    {elapsedSec.toFixed(1)}s · {Math.round(powerPercent)}%
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => runPower('force-stop')}
+                    className="px-2 py-0.5 rounded border border-rose-400/50 bg-rose-600/35 hover:bg-rose-600/70 text-[11px] font-medium text-white cursor-pointer transition-colors"
+                  >
+                    Force stop
+                  </button>
+                </div>
+              </div>
+              <div className="h-2 w-full rounded-full bg-white/15 overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-[width] duration-200 ${
+                    isStopping ? 'bg-amber-400' : 'bg-emerald-400'
+                  }`}
+                  style={{ width: `${Math.max(4, Math.min(100, powerPercent))}%` }}
+                />
+              </div>
+            </div>
+          </div>
+        )}
       </section>
 
       {server.engine === 'tshock' && updates?.tshockVersionMismatch && updates.localSteamTerrariaVersion && (

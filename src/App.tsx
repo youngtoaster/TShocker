@@ -475,7 +475,7 @@ export default function App() {
               TShocker
             </span>
             <span className="font-mono text-[10px] text-[#586058] dark:text-[#6f7e91]">
-              v{meta?.appVersion || '7.5.1'}
+              v{meta?.appVersion || '7.6.0'}
             </span>
           </div>
         </div>
@@ -722,6 +722,7 @@ export default function App() {
                   server={activeServer}
                   dark={dark}
                   updates={updates}
+                  jobs={jobs}
                   onRefresh={() => refreshAll()}
                   onNavigate={setActiveTab}
                   onNotify={notify}
@@ -752,6 +753,7 @@ export default function App() {
               {activeTab === 'console' && (
                 <ConsoleView
                   server={activeServer}
+                  jobs={jobs}
                   onRefresh={() => refreshAll()}
                   onNotify={notify}
                 />

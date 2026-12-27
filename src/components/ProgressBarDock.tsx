@@ -90,8 +90,8 @@ export default function ProgressBarDock({ jobs, onRefreshJobs, onInstallAppUpdat
                   className={`h-full rounded-full transition-[width] duration-150 ${
                     job.status === 'error' || job.status === 'cancelled'
                       ? 'bg-rose-500'
-                      : job.status === 'done'
-                      ? 'bg-emerald-500'
+                      : job.kind === 'server-stop' && job.status === 'running'
+                      ? 'bg-amber-500'
                       : 'bg-emerald-500'
                   }`}
                   style={{ width: `${Math.max(0, Math.min(100, job.percent))}%` }}

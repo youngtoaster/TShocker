@@ -377,17 +377,32 @@ export function createAdminApiRouter() {
         appStore.scheduleSave();
         return res.status(409).json({ error: result.error, server: server.toDetail() });
       }
-      server.addLog('info', 'Power', `Started ${server.engine === 'tmodloader' ? 'tModLoader' : 'TShock'} server (PID ${result.pid}).`);
-    } else if (action === 'stop') {
+      const label = server.engine === 'tmodloader' ? 'tModLoader' : server.engine === 'vanilla' ? 'Official Terraria' : 'TShock';
+      server.addLog('info', 'Power', `Started ${label} server (PID ${result.pid}).`);
+    } else if (action === 'stop' || action === 'force-stop') {
+      const force = action === 'force-stop';
       if (processManager.isRunning(server.id)) {
-        await processManager.stop(server);
+        void processManager.stop(server, force ? 2500 : 8000, force).then(() => {
+          server.world.lastSavedAt = new Date().toISOString();
+          appStore.scheduleSave();
+        });
+        return res.status(202).json({ status: force ? 'force-stopping' : 'stopping', server: server.toDetail() });
       } else {
         server.status = 'stopped';
+        server.world.lastSavedAt = new Date().toISOString();
       }
-      server.world.lastSavedAt = new Date().toISOString();
     } else if (action === 'restart') {
       if (processManager.isRunning(server.id)) {
-        await processManager.stop(server);
+        void processManager.stop(server, 8000, false).then(() => {
+          const result = processManager.start(server);
+          if (result.ok) {
+            server.addLog('info', 'Power', `Restarted server (PID ${result.pid}).`);
+          } else {
+            server.addLog('error', 'Power', result.error || 'Could not restart server.');
+          }
+          appStore.scheduleSave();
+        });
+        return res.status(202).json({ status: 'restarting', server: server.toDetail() });
       }
       const result = processManager.start(server);
       if (!result.ok) {

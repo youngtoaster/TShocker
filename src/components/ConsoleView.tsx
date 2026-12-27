@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Send, Trash2, Terminal, Download, Search, Pause, Play, Link2 } from 'lucide-react';
-import type { ServerDetail } from '../types';
+import { Send, Trash2, Terminal, Download, Search, Pause, Play, Link2, Loader2 } from 'lucide-react';
+import type { JobState, ServerDetail } from '../types';
 import { apiFetch, downloadTextFile } from '../lib/api';
 
 interface ConsoleViewProps {
   server: ServerDetail;
+  jobs: JobState[];
   onRefresh: () => void;
   onNotify: (msg: string, type?: 'success' | 'error') => void;
 }
@@ -38,7 +39,7 @@ const TML_QUICK_COMMANDS = [
   'settle',
 ];
 
-export default function ConsoleView({ server, onRefresh, onNotify }: ConsoleViewProps) {
+export default function ConsoleView({ server, jobs, onRefresh, onNotify }: ConsoleViewProps) {
   const [command, setCommand] = useState('');
   const [history, setHistory] = useState<string[]>([]);
   const [historyIdx, setHistoryIdx] = useState(-1);
@@ -158,6 +159,16 @@ export default function ConsoleView({ server, onRefresh, onNotify }: ConsoleView
     return 'text-slate-300';
   };
 
+  const activePowerJob = jobs.find(
+    (j) =>
+      (j.kind === 'server-start' || j.kind === 'server-stop') &&
+      j.status === 'running' &&
+      j.meta?.serverId === server.id
+  );
+  const showPowerBar =
+    Boolean(activePowerJob) || server.runtimeStatus === 'starting' || server.runtimeStatus === 'stopping';
+  const isStopping = activePowerJob?.kind === 'server-stop' || server.runtimeStatus === 'stopping';
+
   return (
     <div className="space-y-5">
       <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-4 pb-5 border-b border-[#d6d0c4] dark:border-white/10">
@@ -168,7 +179,7 @@ export default function ConsoleView({ server, onRefresh, onNotify }: ConsoleView
           <p className="mt-1 text-sm text-[#586058] dark:text-[#8b98a9] flex flex-wrap items-center gap-2">
             <span className={`w-2 h-2 rounded-full ${server.status === 'running' ? 'bg-emerald-500' : 'bg-slate-400'}`} />
             <span>
-              {server.engine === 'tmodloader' ? 'tModLoader' : 'TShock'} ·{' '}
+              {server.engine === 'vanilla' ? 'Official Terraria' : server.engine === 'tmodloader' ? 'tModLoader' : 'TShock'} ·{' '}
               {server.status === 'running' ? 'Streaming live headless output' : 'Server stopped (command simulator ready)'}
             </span>
             {server.mode === 'remote' && (
@@ -232,6 +243,44 @@ export default function ConsoleView({ server, onRefresh, onNotify }: ConsoleView
           </button>
         </div>
       </div>
+
+      {showPowerBar && (
+        <div className="rounded-xl border border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7] dark:bg-[#131922] px-4 py-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="inline-flex items-center gap-2 font-medium text-[#151b17] dark:text-[#e8edf3] min-w-0">
+              <Loader2 className={`w-3.5 h-3.5 animate-spin shrink-0 ${isStopping ? 'text-amber-500' : 'text-emerald-500'}`} />
+              <span className="truncate">
+                {activePowerJob ? activePowerJob.phase : isStopping ? 'Saving world & shutting down...' : 'Starting server...'}
+              </span>
+            </span>
+            <div className="flex items-center gap-3 shrink-0">
+              <span className="font-mono text-[11px] text-[#586058] dark:text-[#8b98a9] tabular-nums">
+                {Math.round(activePowerJob ? activePowerJob.percent : isStopping ? 35 : 15)}%
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  apiFetch(`/api/servers/${server.id}/power`, {
+                    method: 'POST',
+                    body: JSON.stringify({ action: 'force-stop' }),
+                  }).catch((err: any) => onNotify(err.message, 'error'))
+                }
+                className="px-2 py-0.5 rounded border border-rose-500/40 bg-rose-500/12 hover:bg-rose-500/25 text-[11px] font-medium text-rose-700 dark:text-rose-300 cursor-pointer"
+              >
+                Force stop
+              </button>
+            </div>
+          </div>
+          <div className="h-1.5 w-full rounded-full bg-black/10 dark:bg-white/10 overflow-hidden">
+            <div
+              className={`h-full rounded-full transition-[width] duration-200 ${
+                isStopping ? 'bg-amber-500' : 'bg-emerald-500'
+              }`}
+              style={{ width: `${Math.max(4, Math.min(100, activePowerJob ? activePowerJob.percent : isStopping ? 35 : 15))}%` }}
+            />
+          </div>
+        </div>
+      )}
 
       {/* Terminal viewport */}
       <section className="border border-white/10 rounded-xl overflow-hidden bg-[#090d12]">

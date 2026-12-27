@@ -5,6 +5,23 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import type { ServerInstance } from './store.ts';
 import { getDotnetDir, getEngineDir, getServerDir } from './paths.ts';
+import { jobManager } from './jobs.ts';
+
+function killProcessTree(child: ChildProcessWithoutNullStreams) {
+  const pid = child.pid;
+  if (process.platform === 'win32' && pid) {
+    try {
+      spawn('taskkill', ['/F', '/T', '/PID', String(pid)], {
+        windowsHide: true,
+        stdio: 'ignore',
+      });
+      return;
+    } catch {}
+  }
+  try {
+    child.kill('SIGKILL');
+  } catch {}
+}
 
 export function checkTcpPortOpen(port: number, host = '127.0.0.1', timeoutMs = 800): Promise<boolean> {
   return new Promise((resolve) => {
@@ -30,6 +47,13 @@ export function checkTcpPortOpen(port: number, host = '127.0.0.1', timeoutMs = 8
 export type ServerEngine = 'tshock' | 'tmodloader' | 'vanilla';
 export type RuntimeStatus = 'stopped' | 'starting' | 'running' | 'stopping' | 'crashed';
 
+interface PowerJobHandle {
+  id: string;
+  update: (patch: { phase?: string; percent?: number; currentItem?: string }) => void;
+  done: (phase?: string) => void;
+  fail: (err: unknown) => void;
+}
+
 interface ManagedProcess {
   serverId: string;
   engine: ServerEngine;
@@ -37,8 +61,13 @@ interface ManagedProcess {
   status: RuntimeStatus;
   startedAt: number;
   pid: number | undefined;
+  port: number;
   stdoutBuf: string;
   stderrBuf: string;
+  startJob: PowerJobHandle | null;
+  stopJob: PowerJobHandle | null;
+  portPollTimer: NodeJS.Timeout | null;
+  sawShutdownOutput: boolean;
 }
 
 class ProcessManager extends EventEmitter {
@@ -131,7 +160,10 @@ class ProcessManager extends EventEmitter {
     fs.writeFileSync(path.join(tshockDir, 'whitelist.txt'), server.whitelist.join('\n'), 'utf8');
 
     // Write tModLoader serverconfig.txt for tModLoader engine
-    const worldFile = path.join(serverDir, 'worlds', `${server.world.name.replace(/[^a-zA-Z0-9_-]/g, '_')}.wld`);
+    const worldFile =
+      server.install.worldFile && fs.existsSync(server.install.worldFile)
+        ? server.install.worldFile
+        : path.join(serverDir, 'worlds', `${server.world.name.replace(/[^a-zA-Z0-9_-]/g, '_')}.wld`);
     const worldPath = path.join(serverDir, 'worlds');
     const modPath = path.join(serverDir, 'Mods');
     const tmlCfg = [
@@ -177,7 +209,10 @@ class ProcessManager extends EventEmitter {
     const serverDir = getServerDir(server.id);
     this.writeServerConfigFiles(server, serverDir);
 
-    const worldFile = path.join(serverDir, 'worlds', `${server.world.name.replace(/[^a-zA-Z0-9_-]/g, '_')}.wld`);
+    const worldFile =
+      server.install.worldFile && fs.existsSync(server.install.worldFile)
+        ? server.install.worldFile
+        : path.join(serverDir, 'worlds', `${server.world.name.replace(/[^a-zA-Z0-9_-]/g, '_')}.wld`);
     const launchArgs: string[] = [...spec.args];
 
     if (engine === 'vanilla') {
@@ -245,6 +280,14 @@ class ProcessManager extends EventEmitter {
       stdio: ['pipe', 'pipe', 'pipe'],
     });
 
+    const port = Number(server.settings.ServerPort || 7777);
+    const startJob = jobManager.create('server-start', `Starting ${server.name}`, {
+      serverId: server.id,
+      engine,
+      port,
+    });
+    startJob.update({ phase: `Launching ${sourceLabel} (port ${port})...`, percent: 10 });
+
     const proc: ManagedProcess = {
       serverId: server.id,
       engine,
@@ -252,9 +295,42 @@ class ProcessManager extends EventEmitter {
       status: 'starting',
       startedAt: Date.now(),
       pid: child.pid,
+      port,
       stdoutBuf: '',
       stderrBuf: '',
+      startJob,
+      stopJob: null,
+      portPollTimer: null,
+      sawShutdownOutput: false,
     };
+
+    const markReady = (reason: string) => {
+      if (proc.portPollTimer) {
+        clearInterval(proc.portPollTimer);
+        proc.portPollTimer = null;
+      }
+      if (proc.status === 'starting') {
+        proc.status = 'running';
+        this.lastStatus.set(server.id, 'running');
+        server.status = 'running';
+        proc.startJob?.done(reason);
+        proc.startJob = null;
+        this.emit('status', { serverId: server.id, status: 'running', pid: child.pid, engine });
+      }
+    };
+
+    // Fast background TCP readiness probe (every 250ms) so UI flips to Online instantly
+    let probing = false;
+    proc.portPollTimer = setInterval(async () => {
+      if (proc.status !== 'starting' || probing) return;
+      probing = true;
+      try {
+        const open = await checkTcpPortOpen(port, '127.0.0.1', 250);
+        if (open) markReady(`Online on port ${port}`);
+      } finally {
+        probing = false;
+      }
+    }, 250);
 
     this.procs.set(server.id, proc);
     this.lastStatus.set(server.id, 'starting');
@@ -270,6 +346,59 @@ class ProcessManager extends EventEmitter {
       for (const rawLine of lines) {
         const line = rawLine.trim();
         if (!line) continue;
+
+        // Track real startup progress from stdout
+        if (proc.status === 'starting' && proc.startJob) {
+          const pctMatch = line.match(/(\d+(?:\.\d+)?)%/);
+          if (/finding mods|reading properties|discovering/i.test(line)) {
+            proc.startJob.update({ phase: line.slice(0, 72), percent: 22 });
+          } else if (/loading mods|adding content|setting up/i.test(line)) {
+            proc.startJob.update({ phase: line.slice(0, 72), percent: 34 });
+          } else if (/resetting game objects/i.test(line)) {
+            proc.startJob.update({
+              phase: 'Resetting game objects...',
+              percent: pctMatch ? Math.min(52, 35 + Number(pctMatch[1]) * 0.17) : 42,
+            });
+          } else if (/loading world data/i.test(line)) {
+            const pct = pctMatch ? Number(pctMatch[1]) : 0;
+            proc.startJob.update({
+              phase: `Loading world data (${Math.round(pct)}%)...`,
+              percent: Math.min(82, 48 + pct * 0.34),
+            });
+          } else if (/^\d+\.\d+%\s*-\s*.+-\s*\d+\.\d+%$/.test(line)) {
+            const pct = pctMatch ? Number(pctMatch[1]) : 0;
+            proc.startJob.update({
+              phase: `Generating world: ${line}`,
+              percent: Math.min(85, 35 + pct * 0.5),
+            });
+          } else if (/settling liquids/i.test(line)) {
+            proc.startJob.update({ phase: 'Settling liquids...', percent: 86 });
+          } else if (/validating world|loading modded world|initializing/i.test(line)) {
+            proc.startJob.update({ phase: line.slice(0, 72), percent: 90 });
+          } else if (/starting server|opening port|running server/i.test(line)) {
+            proc.startJob.update({ phase: `Binding port ${port}...`, percent: 95 });
+          }
+        }
+
+        // Track real shutdown / save progress from stdout
+        if (proc.status === 'stopping' && proc.stopJob) {
+          const pctMatch = line.match(/(\d+(?:\.\d+)?)%/);
+          if (/saving world data/i.test(line)) {
+            proc.sawShutdownOutput = true;
+            const pct = pctMatch ? Number(pctMatch[1]) : 0;
+            proc.stopJob.update({
+              phase: `Saving world (${Math.round(pct)}%)...`,
+              percent: Math.min(82, 25 + pct * 0.57),
+            });
+          } else if (/backing up|compressing/i.test(line)) {
+            proc.sawShutdownOutput = true;
+            proc.stopJob.update({ phase: 'Finalizing backup...', percent: 86 });
+          } else if (/saved|shutting down|closing/i.test(line)) {
+            proc.sawShutdownOutput = true;
+            proc.stopJob.update({ phase: 'Closing server process...', percent: 92 });
+          }
+        }
+
         // Detect ready state
         if (
           /listening on port/i.test(line) ||
@@ -277,11 +406,7 @@ class ProcessManager extends EventEmitter {
           /tshock.*initialized/i.test(line) ||
           /type 'help' for a list of commands/i.test(line)
         ) {
-          if (proc.status === 'starting') {
-            proc.status = 'running';
-            server.status = 'running';
-            this.emit('status', { serverId: server.id, status: 'running', pid: child.pid, engine });
-          }
+          markReady(`Online on port ${port}`);
         }
         // Detect fatal crash / console hang (e.g. tModLoader ReadKey crash after mod error)
         if (
@@ -291,15 +416,17 @@ class ProcessManager extends EventEmitter {
           /fatal error/i.test(line)
         ) {
           if (proc.status !== 'stopping' && proc.status !== 'crashed') {
+            if (proc.portPollTimer) {
+              clearInterval(proc.portPollTimer);
+              proc.portPollTimer = null;
+            }
             proc.status = 'crashed';
             server.status = 'stopped';
+            proc.startJob?.fail(line.slice(0, 140));
+            proc.startJob = null;
             this.emit('status', { serverId: server.id, status: 'crashed', pid: child.pid, engine });
             // Ensure hung headless process exits cleanly instead of occupying memory
-            setTimeout(() => {
-              try {
-                if (!child.killed) child.kill();
-              } catch {}
-            }, 800);
+            setTimeout(() => killProcessTree(child), 600);
           }
         }
         const sourceLabel = engine === 'tshock' ? 'TShock' : engine === 'vanilla' ? 'Terraria' : 'tModLoader';
@@ -378,10 +505,18 @@ class ProcessManager extends EventEmitter {
     child.stderr.on('data', (chunk: Buffer) => consumeLines(chunk, true));
 
     child.on('error', (err) => {
+      if (proc.portPollTimer) {
+        clearInterval(proc.portPollTimer);
+        proc.portPollTimer = null;
+      }
       proc.status = 'crashed';
       this.lastStatus.set(server.id, 'crashed');
       server.status = 'stopped';
       server.players = [];
+      proc.startJob?.fail(err.message);
+      proc.stopJob?.fail(err.message);
+      proc.startJob = null;
+      proc.stopJob = null;
       server.addLog('error', 'Process', `Failed to start server process: ${err.message}`);
       this.procs.delete(server.id);
       this.emit('players', { serverId: server.id, players: [] });
@@ -389,12 +524,28 @@ class ProcessManager extends EventEmitter {
     });
 
     child.on('exit', (code, signal) => {
+      if (proc.portPollTimer) {
+        clearInterval(proc.portPollTimer);
+        proc.portPollTimer = null;
+      }
       const wasStopping = proc.status === 'stopping';
       const wasCrashed = proc.status === 'crashed';
       const nextStatus: RuntimeStatus = wasCrashed ? 'crashed' : wasStopping || code === 0 ? 'stopped' : 'crashed';
       this.lastStatus.set(server.id, nextStatus);
       server.status = 'stopped';
       server.players = [];
+      if (wasStopping) {
+        proc.startJob?.fail('Cancelled — server stopped while starting.');
+        proc.stopJob?.done('Server saved and stopped.');
+      } else if (nextStatus === 'crashed') {
+        proc.startJob?.fail(`Server exited unexpectedly (code ${code ?? 'null'}).`);
+        proc.stopJob?.fail(`Server exited unexpectedly (code ${code ?? 'null'}).`);
+      } else {
+        proc.startJob?.done('Server stopped.');
+        proc.stopJob?.done('Server stopped.');
+      }
+      proc.startJob = null;
+      proc.stopJob = null;
       this.emit('players', { serverId: server.id, players: [] });
       server.addLog(
         nextStatus === 'crashed' ? 'error' : 'warn',
@@ -424,13 +575,19 @@ class ProcessManager extends EventEmitter {
       if (proc.status === 'crashed') {
         return { ready: false, status: 'crashed', error: 'Server crashed while loading. Check the Console tab for the exact error.' };
       }
-      const open = await checkTcpPortOpen(port, '127.0.0.1', 600);
+      if (proc.status === 'running') {
+        return { ready: true, status: 'running' };
+      }
+      const open = await checkTcpPortOpen(port, '127.0.0.1', 250);
       if (open) {
         proc.status = 'running';
+        this.lastStatus.set(serverId, 'running');
+        proc.startJob?.done(`Online on port ${port}`);
+        proc.startJob = null;
         this.emit('status', { serverId, status: 'running', pid: proc.pid ?? null, engine: proc.engine });
         return { ready: true, status: 'running' };
       }
-      await new Promise((r) => setTimeout(r, 900));
+      await new Promise((r) => setTimeout(r, 250));
     }
     return { ready: false, status: this.getStatus(serverId).runtimeStatus, error: `Timed out waiting for port ${port} to open.` };
   }
@@ -446,14 +603,31 @@ class ProcessManager extends EventEmitter {
     return true;
   }
 
-  async stop(server: ServerInstance, timeoutMs = 15000): Promise<void> {
+  async stop(server: ServerInstance, timeoutMs = 8000, force = false): Promise<void> {
     const proc = this.procs.get(server.id);
     if (!proc) {
       server.status = 'stopped';
       return;
     }
 
+    const wasStarting = proc.status === 'starting';
+    if (proc.portPollTimer) {
+      clearInterval(proc.portPollTimer);
+      proc.portPollTimer = null;
+    }
+    if (proc.startJob) {
+      proc.startJob.fail('Cancelled — stopping server.');
+      proc.startJob = null;
+    }
+    if (!proc.stopJob) {
+      proc.stopJob = jobManager.create('server-stop', `Stopping ${server.name}`, {
+        serverId: server.id,
+        engine: proc.engine,
+        force,
+      });
+    }
     proc.status = 'stopping';
+    this.lastStatus.set(server.id, 'stopping');
     this.emit('status', { serverId: server.id, status: 'stopping', pid: proc.pid ?? null, engine: proc.engine });
 
     await new Promise<void>((resolve) => {
@@ -465,30 +639,51 @@ class ProcessManager extends EventEmitter {
         resolve();
       };
 
+      const effectiveTimeout = force ? 600 : wasStarting ? 800 : timeoutMs;
       const timer = setTimeout(() => {
-        try {
-          proc.child.kill('SIGTERM');
-          setTimeout(() => {
-            try {
-              if (!proc.child.killed) proc.child.kill('SIGKILL');
-            } catch {}
-            done();
-          }, 2500);
-        } catch {
-          done();
-        }
-      }, timeoutMs);
+        proc.stopJob?.update({ phase: 'Force closing process...', percent: 94 });
+        killProcessTree(proc.child);
+        setTimeout(done, 1000);
+      }, effectiveTimeout);
 
-      proc.child.once('exit', done);
+      // Fast-path for headless engines (e.g. vanilla TerrariaServer.exe 1.4.6.2) that ignore redirected stdin:
+      // Wait 2.2s for any shutdown/save output; if a real save starts we wait the full timeout, otherwise terminate promptly.
+      const responsiveTimer =
+        !force && !wasStarting
+          ? setTimeout(() => {
+              if (!proc.sawShutdownOutput && !finished) {
+                proc.stopJob?.update({ phase: 'No console exit response — closing server...', percent: 90 });
+                killProcessTree(proc.child);
+                setTimeout(done, 900);
+              }
+            }, 2200)
+          : null;
+
+      const origDone = done;
+      const cleanupDone = () => {
+        if (responsiveTimer) clearTimeout(responsiveTimer);
+        origDone();
+      };
+      proc.child.once('exit', cleanupDone);
 
       try {
-        if (proc.child.stdin.writable) {
-          proc.child.stdin.write('save\nexit\n');
+        if (force || wasStarting) {
+          proc.stopJob?.update({
+            phase: force ? 'Force stopping server...' : 'Interrupting startup...',
+            percent: 65,
+          });
+          killProcessTree(proc.child);
+        } else if (proc.child.stdin.writable) {
+          // Terraria, TShock & tModLoader all save automatically on `exit` — sending `save\nexit\n` doubled shutdown time!
+          proc.stopJob?.update({ phase: 'Saving world & shutting down...', percent: 25 });
+          proc.child.stdin.write('exit\r\n');
         } else {
-          proc.child.kill('SIGTERM');
+          proc.stopJob?.update({ phase: 'Closing process...', percent: 75 });
+          killProcessTree(proc.child);
         }
       } catch {
-        done();
+        killProcessTree(proc.child);
+        cleanupDone();
       }
     });
   }
@@ -499,21 +694,25 @@ class ProcessManager extends EventEmitter {
       list.map(
         (proc) =>
           new Promise<void>((resolve) => {
+            if (proc.portPollTimer) {
+              clearInterval(proc.portPollTimer);
+              proc.portPollTimer = null;
+            }
+            const wasStarting = proc.status === 'starting';
             proc.status = 'stopping';
             const timer = setTimeout(() => {
-              try {
-                proc.child.kill();
-              } catch {}
+              killProcessTree(proc.child);
               resolve();
-            }, 8000);
+            }, 5000);
             proc.child.once('exit', () => {
               clearTimeout(timer);
               resolve();
             });
             try {
-              if (proc.child.stdin.writable) proc.child.stdin.write('save\nexit\n');
-              else proc.child.kill();
+              if (!wasStarting && proc.child.stdin.writable) proc.child.stdin.write('exit\n');
+              else killProcessTree(proc.child);
             } catch {
+              killProcessTree(proc.child);
               clearTimeout(timer);
               resolve();
             }
