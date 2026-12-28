@@ -214,9 +214,26 @@ namespace ${MOD_INTERNAL_NAME}
         private bool _pendingJoin;
         private bool _sawCharSelect;
         private bool _wasHovered;
+        private bool _prevMouseLeft;
         private float _hoverScale = 1f;
         private bool _initAttempted;
         private bool _initOk;
+
+        // Cinematic liquid-leak transition state
+        private int _leakPhase; // 0 = idle, 1 = leaking out over menu, 2 = fading out onto char select
+        private float _leakTimer;
+        private const float LeakDuration = 0.88f;
+        private const float FadeOutDuration = 0.32f;
+        private int _originLeft;
+        private int _originTop;
+        private int _originW;
+        private int _originH;
+        private float[] _dripOffsets;
+        private float[] _dripSpeeds;
+        private float[] _topOffsets;
+        private float[] _sideOffsets;
+        private const int DripColumns = 40;
+        private const int SideRows = 24;
 
         // Cached reflection members (zero compile-time FNA/ReLogic/TerrariaHooks refs)
         private object _pixelTex;
@@ -230,6 +247,11 @@ namespace ${MOD_INTERNAL_NAME}
         private MethodInfo _sbDrawRect;
         private MethodInfo _fontMeasure;
         private MethodInfo _drawTextShadow;
+        private MethodInfo _drawCursor;
+        private int _drawCursorParamCount;
+        private MethodInfo _drawThickCursor;
+        private int _drawThickCursorParamCount;
+        private MethodInfo _loadPlayers;
         private object _blendAlpha;
         private object _samplerPoint;
         private object _sortDeferred;
@@ -388,6 +410,58 @@ namespace ${MOD_INTERNAL_NAME}
                 }
 
                 _initOk = _spriteBatchMember != null && _sbDrawRect != null && _fontMeasure != null && _drawTextShadow != null && _rectCtor != null && _vec2Ctor != null && _colorCtor != null && _colorLerp != null && _colorMul != null;
+
+                // Optional: keep Terraria software cursor drawn ON TOP of our button
+                foreach (MethodInfo m in typeof(Main).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic))
+                {
+                    if (m.Name == "DrawCursor")
+                    {
+                        ParameterInfo[] mps = m.GetParameters();
+                        if (mps.Length >= 1 && mps.Length <= 2 && mps[0].ParameterType == vec2T)
+                        {
+                            if (_drawCursor == null || mps.Length < _drawCursorParamCount)
+                            {
+                                _drawCursor = m;
+                                _drawCursorParamCount = mps.Length;
+                            }
+                        }
+                    }
+                    else if (m.Name == "DrawThickCursor")
+                    {
+                        ParameterInfo[] mps = m.GetParameters();
+                        if (mps.Length <= 1 && (mps.Length == 0 || mps[0].ParameterType == typeof(bool)))
+                        {
+                            if (_drawThickCursor == null || mps.Length < _drawThickCursorParamCount)
+                            {
+                                _drawThickCursor = m;
+                                _drawThickCursorParamCount = mps.Length;
+                            }
+                        }
+                    }
+                    else if (m.Name == "LoadPlayers" && m.GetParameters().Length == 0)
+                    {
+                        _loadPlayers = m;
+                    }
+                }
+
+                // Precompute seeded organic leak offsets so animation is smooth & deterministic
+                _dripOffsets = new float[DripColumns];
+                _dripSpeeds = new float[DripColumns];
+                _topOffsets = new float[DripColumns];
+                _sideOffsets = new float[SideRows];
+                Random rng = new Random(1337);
+                for (int i = 0; i < DripColumns; i++)
+                {
+                    float distFromCenter = Math.Abs((i + 0.5f) / DripColumns - 0.5f) * 2f;
+                    _dripOffsets[i] = (float)(rng.NextDouble() * 0.22) + distFromCenter * 0.14f;
+                    _dripSpeeds[i] = 0.85f + (float)(rng.NextDouble() * 0.55);
+                    _topOffsets[i] = (float)(rng.NextDouble() * 0.25) + distFromCenter * 0.12f;
+                }
+                for (int i = 0; i < SideRows; i++)
+                {
+                    _sideOffsets[i] = (float)(rng.NextDouble() * 0.22);
+                }
+
                 return _initOk;
             }
             catch
@@ -419,10 +493,13 @@ namespace ${MOD_INTERNAL_NAME}
                     if (Main.menuMode == 1)
                     {
                         _sawCharSelect = true;
-                        return;
+                        if (_leakPhase == 0)
+                        {
+                            _prevMouseLeft = Main.mouseLeft;
+                            return;
+                        }
                     }
-
-                    if (_sawCharSelect && Main.menuMode == 0)
+                    else if (_sawCharSelect && Main.menuMode == 0)
                     {
                         _pendingJoin = false;
                         _sawCharSelect = false;
@@ -431,20 +508,27 @@ namespace ${MOD_INTERNAL_NAME}
                     {
                         _pendingJoin = false;
                         _sawCharSelect = false;
+                        _leakPhase = 0;
                         StartAutoConnect();
+                        _prevMouseLeft = Main.mouseLeft;
                         return;
                     }
                 }
 
-                // Draw flashy button exclusively on the main title menu (menuMode == 0)
-                if (Main.menuMode != 0)
+                // Draw flashy button exclusively on the main title menu (menuMode == 0),
+                // or keep running the leak fade-out cleanly on entry to Character Select.
+                if (_leakPhase == 0 && Main.menuMode != 0)
                 {
                     _wasHovered = false;
+                    _prevMouseLeft = Main.mouseLeft;
                     return;
                 }
 
                 if (!EnsureGraphicsReady())
+                {
+                    _prevMouseLeft = Main.mouseLeft;
                     return;
+                }
 
                 _pixelTex ??= GetAssetValue(ReadStaticMember(FindStaticMember(typeof(TextureAssets), "MagicPixel")));
                 _titleFont ??= GetAssetValue(ReadStaticMember(FindStaticMember(typeof(FontAssets), "DeathText")));
@@ -452,7 +536,10 @@ namespace ${MOD_INTERNAL_NAME}
                 _sbInstance = ReadStaticMember(_spriteBatchMember);
                 object sb = _sbInstance;
                 if (sb == null || _pixelTex == null || _titleFont == null || _subFont == null)
+                {
+                    _prevMouseLeft = Main.mouseLeft;
                     return;
+                }
 
                 bool began = false;
                 try
@@ -463,7 +550,22 @@ namespace ${MOD_INTERNAL_NAME}
                         _sbBegin.Invoke(sb, new object[] { _sortDeferred, _blendAlpha, _samplerPoint, null, null, null, matrix });
                         began = true;
                     }
-                    DrawFlashyButton(sb);
+
+                    if (_leakPhase == 1)
+                    {
+                        DrawLeakOutAnimation(sb);
+                    }
+                    else if (_leakPhase == 2)
+                    {
+                        DrawLeakFadeOut(sb);
+                    }
+                    else if (Main.menuMode == 0)
+                    {
+                        DrawFlashyButton(sb);
+                    }
+
+                    // Always redraw Terraria's cursor ON TOP so it never disappears behind the button or overlay
+                    RedrawCursorOnTop();
                 }
                 finally
                 {
@@ -472,6 +574,8 @@ namespace ${MOD_INTERNAL_NAME}
                         try { _sbEnd.Invoke(sb, null); } catch { }
                     }
                 }
+
+                _prevMouseLeft = Main.mouseLeft;
             }
             catch
             {
@@ -645,17 +749,207 @@ namespace ${MOD_INTERNAL_NAME}
             object subColor = hovered ? _goldColor : ColorLerp(_emeraldColor, _cyanColor, wave);
             DrawText(sb, _subFont, activeSub, sx, sy, subColor, subScale);
 
-            // Click handling
-            if (hovered && Main.mouseLeft && Main.mouseLeftRelease)
+            // Edge-triggered click detection (works reliably even after orig(DrawMenu) consumes mouseLeftRelease!)
+            bool justClicked = Main.mouseLeft && !_prevMouseLeft && Main.hasFocus;
+            if (hovered && justClicked && _leakPhase == 0)
             {
-                Main.mouseLeftRelease = false;
                 PlayMenuSound(SoundID.MenuOpen);
+                _originLeft = left;
+                _originTop = top;
+                _originW = iw;
+                _originH = ih;
+                _leakPhase = 1;
+                _leakTimer = 0f;
+            }
+        }
+
+        private void RedrawCursorOnTop()
+        {
+            try
+            {
+                if (_drawCursor == null) return;
+                object bonus = _zeroVec2;
+                if (_drawThickCursor != null)
+                {
+                    object[] tArgs = _drawThickCursorParamCount == 0 ? null : new object[] { false };
+                    object res = _drawThickCursor.Invoke(null, tArgs);
+                    if (res != null) bonus = res;
+                }
+                object[] cArgs = new object[_drawCursorParamCount];
+                cArgs[0] = bonus;
+                if (_drawCursorParamCount >= 2) cArgs[1] = false;
+                _drawCursor.Invoke(null, cArgs);
+            }
+            catch
+            {
+            }
+        }
+
+        private void DrawLeakOutAnimation(object sb)
+        {
+            _leakTimer += 1f / 60f;
+            float p = Math.Clamp(_leakTimer / LeakDuration, 0f, 1f);
+            float t = Main.GlobalTimeWrappedHourly;
+            int sw = Main.screenWidth;
+            int sh = Main.screenHeight;
+
+            // Phase 1 (0..0.16): punchy flash burst + expanding shockwave border from the button
+            float impact = Math.Clamp(p / 0.16f, 0f, 1f);
+            float flood = Math.Clamp((p - 0.12f) / 0.68f, 0f, 1f);
+            float easedFlood = flood * flood * (3f - 2f * flood); // smoothstep
+
+            // Draw darkening veil creeping outward once leak starts
+            float veilAlpha = Math.Clamp(easedFlood * 1.15f, 0f, 1f) * 0.45f;
+            if (veilAlpha > 0.01f)
+                FillRect(sb, 0, 0, sw, sh, _colorCtor.Invoke(new object[] { 4, 8, 14, (int)(veilAlpha * 255) }));
+
+            object voidDeep = _colorCtor.Invoke(new object[] { 6, 12, 18, 255 });
+            object voidMid = _colorCtor.Invoke(new object[] { 10, 30, 32, 255 });
+            object edgeColor = ColorLerp(_goldColor, ColorLerp(_emeraldColor, _cyanColor, (float)(Math.Sin(t * 9f) * 0.5 + 0.5)), 0.42f);
+
+            // Expanding core rectangle leaking outward from the exact button rect
+            float coreGrow = Math.Clamp(flood * 1.08f, 0f, 1f);
+            int curLeft = (int)MathHelperLerp(_originLeft, -20, coreGrow * coreGrow);
+            int curRight = (int)MathHelperLerp(_originLeft + _originW, sw + 20, coreGrow * coreGrow);
+            int curTop = (int)MathHelperLerp(_originTop, -20, Math.Pow(coreGrow, 1.55));
+            int curBot = (int)MathHelperLerp(_originTop + _originH, sh + 20, Math.Pow(coreGrow, 1.35));
+
+            // Main expanding body
+            FillRect(sb, curLeft, curTop, curRight - curLeft, curBot - curTop, voidDeep);
+
+            // Organic liquid drip columns spilling DOWN from the button
+            float colW = (float)sw / DripColumns;
+            for (int i = 0; i < DripColumns; i++)
+            {
+                float local = Math.Clamp((flood - _dripOffsets[i]) / Math.Max(0.18f, 0.72f - _dripOffsets[i]), 0f, 1f);
+                float dropProg = local * local * _dripSpeeds[i];
+                int cx = (int)(i * colW);
+                int cw = (int)Math.Ceiling(colW) + 1;
+
+                // Downward dripping tendril
+                int dripStart = _originTop + _originH - 6;
+                int dripLen = (int)((sh - dripStart + 40) * Math.Min(1.2f, dropProg));
+                if (dripLen > 0)
+                {
+                    FillRect(sb, cx, dripStart, cw, dripLen, voidDeep);
+                    FillRect(sb, cx, dripStart + Math.Max(0, dripLen - 20), cw, 16, voidMid);
+                    FillRect(sb, cx, dripStart + Math.Max(0, dripLen - 6), cw, 6, edgeColor);
+                }
+
+                // Upward rising surge covering the menu & logo
+                float upLocal = Math.Clamp((flood - _topOffsets[i]) / Math.Max(0.2f, 0.74f - _topOffsets[i]), 0f, 1f);
+                float upProg = upLocal * upLocal * _dripSpeeds[(i * 7 + 3) % DripColumns];
+                int upBottom = _originTop + 8;
+                int upLen = (int)((upBottom + 40) * Math.Min(1.2f, upProg));
+                if (upLen > 0)
+                {
+                    int upTop = upBottom - upLen;
+                    FillRect(sb, cx, upTop, cw, upLen, voidDeep);
+                    FillRect(sb, cx, upTop, cw, 14, voidMid);
+                    FillRect(sb, cx, upTop, cw, 5, edgeColor);
+                }
+            }
+
+            // Sideways oozing rows spilling LEFT & RIGHT
+            float rowH = (float)sh / SideRows;
+            for (int r = 0; r < SideRows; r++)
+            {
+                float sLocal = Math.Clamp((flood - _sideOffsets[r]) / Math.Max(0.2f, 0.72f - _sideOffsets[r]), 0f, 1f);
+                float sProg = sLocal * sLocal;
+                int ry = (int)(r * rowH);
+                int rh = (int)Math.Ceiling(rowH) + 1;
+                if (sProg > 0.01f)
+                {
+                    int leftLen = (int)((_originLeft + 40) * Math.Min(1.2f, sProg));
+                    int rightLen = (int)((sw - (_originLeft + _originW) + 40) * Math.Min(1.2f, sProg));
+                    if (leftLen > 0)
+                    {
+                        int lx = _originLeft - leftLen;
+                        FillRect(sb, lx, ry, leftLen, rh, voidDeep);
+                        FillRect(sb, lx, ry, 5, rh, edgeColor);
+                    }
+                    if (rightLen > 0)
+                    {
+                        int rx = _originLeft + _originW;
+                        FillRect(sb, rx, ry, rightLen, rh, voidDeep);
+                        FillRect(sb, rx + rightLen - 5, ry, 5, rh, edgeColor);
+                    }
+                }
+            }
+
+            // Shockwave ring right off the clicked button
+            if (p < 0.55f)
+            {
+                float ringP = p / 0.55f;
+                int pad = (int)(ringP * ringP * 260f);
+                int ringThick = Math.Max(2, (int)((1f - ringP) * 10f));
+                object ringCol = ColorMul(edgeColor, (1f - ringP) * 0.9f);
+                FillRect(sb, _originLeft - pad, _originTop - pad, _originW + pad * 2, ringThick, ringCol);
+                FillRect(sb, _originLeft - pad, _originTop + _originH + pad - ringThick, _originW + pad * 2, ringThick, ringCol);
+                FillRect(sb, _originLeft - pad, _originTop - pad, ringThick, _originH + pad * 2, ringCol);
+                FillRect(sb, _originLeft + _originW + pad - ringThick, _originTop - pad, ringThick, _originH + pad * 2, ringCol);
+            }
+
+            // Initial bright white-gold impact flash inside the button
+            if (impact < 1f)
+            {
+                FillRect(sb, _originLeft, _originTop, _originW, _originH, ColorMul(_whiteColor, (1f - impact) * 0.85f));
+            }
+
+            // Solid full-screen cover near end of animation
+            if (p > 0.78f)
+            {
+                float coverA = Math.Clamp((p - 0.78f) / 0.14f, 0f, 1f);
+                FillRect(sb, 0, 0, sw, sh, _colorCtor.Invoke(new object[] { 6, 12, 18, (int)(coverA * 255) }));
+            }
+
+            // Center title emerging inside the consumed portal screen
+            float textA = Math.Clamp((p - 0.42f) / 0.30f, 0f, 1f);
+            if (textA > 0.02f)
+            {
+                float centerX = sw * 0.5f;
+                float centerY = sh * 0.5f;
+                Measure(_titleFont, ButtonLabel, out float tw, out float th);
+                float ts = 0.92f + (1f - textA) * 0.18f;
+                DrawText(sb, _titleFont, ButtonLabel, centerX - tw * ts * 0.5f, centerY - th * ts * 0.75f, ColorMul(_goldColor, textA), ts);
+
+                string status = "OPENING PORTAL  " + TargetHost + ":" + TargetPort;
+                Measure(_subFont, status, out float subw, out float _);
+                DrawText(sb, _subFont, status, centerX - subw * 0.95f * 0.5f, centerY + 18f, ColorMul(_emeraldColor, textA), 0.95f);
+
+                // Animated thin loading bar
+                int barW = 280;
+                int barH = 4;
+                int bx = (int)(centerX - barW * 0.5f);
+                int by = (int)(centerY + 46f);
+                FillRect(sb, bx, by, barW, barH, ColorMul(_whiteColor, textA * 0.18f));
+                FillRect(sb, bx, by, (int)(barW * p), barH, ColorMul(edgeColor, textA));
+            }
+
+            // Transition cleanly into Character Select -> instant auto-connect!
+            if (p >= 1f)
+            {
+                _leakPhase = 2;
+                _leakTimer = 0f;
                 _pendingJoin = true;
                 _sawCharSelect = false;
                 Main.menuMultiplayer = true;
+                try { _loadPlayers?.Invoke(null, null); } catch { }
                 Main.menuMode = 1;
             }
         }
+
+        private void DrawLeakFadeOut(object sb)
+        {
+            _leakTimer += 1f / 60f;
+            float p = Math.Clamp(_leakTimer / FadeOutDuration, 0f, 1f);
+            float alpha = 1f - p;
+            FillRect(sb, 0, 0, Main.screenWidth, Main.screenHeight, _colorCtor.Invoke(new object[] { 6, 12, 18, (int)(alpha * 255) }));
+            if (p >= 1f)
+                _leakPhase = 0;
+        }
+
+        private static float MathHelperLerp(float a, float b, double t) => (float)(a + (b - a) * t);
     }
 }
 `;
