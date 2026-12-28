@@ -1,6 +1,6 @@
 {
   "name": "tshocker",
-  "version": "7.16.1",
+  "version": "7.16.2",
   "description": "Self-hosted Terraria dedicated server manager (TShock & tModLoader) with live modpacks, automated updates, and Windows system tray",
   "private": true,
   "type": "module",

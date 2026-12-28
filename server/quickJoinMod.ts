@@ -1275,19 +1275,27 @@ namespace ${MOD_INTERNAL_NAME}
                     return;
                 }
 
-                // Auto-select existing character on Multiplayer login when enabled (never intercepts Singleplayer or Change Character)
-                if (AutoSelectFirst && Main.menuMultiplayer && Main.menuMode == 1 && _leakPhase == 0)
+                // Also make sure _loadPlayers / _selectPlayer / _playerListMember work even before menuMode == 0 finishes
+                bool isCharSelectUi = Main.menuMode == 1
+                    || (Main.menuMode == 888 && Main.MenuUI?.CurrentState?.GetType().Name == "UICharacterSelect");
+
+                if (isCharSelectUi && !EnsureGraphicsReady())
                 {
-                    if (_skipAutoSelectOnce)
+                    _prevMouseLeft = Main.mouseLeft;
+                    return;
+                }
+
+                // Auto-select existing character on Multiplayer login when enabled (never intercepts Singleplayer or Change Character)
+                if (AutoSelectFirst && Main.menuMultiplayer && isCharSelectUi && _leakPhase == 0 && !_skipAutoSelectOnce)
+                {
+                    if (TryAutoSelectFirstPlayer())
                     {
-                        // User intentionally clicked Change Character — let them pick a new main!
-                    }
-                    else if (TryAutoSelectFirstPlayer())
-                    {
+                        bool reconnectQuick = _waitingForCharSwitch || _pendingJoin;
                         _pendingJoin = false;
                         _sawCharSelect = false;
                         _waitingForCharSwitch = false;
-                        StartAutoConnect();
+                        if (reconnectQuick)
+                            StartAutoConnect();
                         _prevMouseLeft = Main.mouseLeft;
                         return;
                     }
@@ -1295,7 +1303,7 @@ namespace ${MOD_INTERNAL_NAME}
 
                 if (_pendingJoin || _waitingForCharSwitch)
                 {
-                    if (Main.menuMode == 1)
+                    if (isCharSelectUi)
                     {
                         _sawCharSelect = true;
                         if (_leakPhase == 0)
@@ -1322,6 +1330,10 @@ namespace ${MOD_INTERNAL_NAME}
                         _prevMouseLeft = Main.mouseLeft;
                         return;
                     }
+                }
+                else if (_skipAutoSelectOnce && Main.menuMode == 0)
+                {
+                    _skipAutoSelectOnce = false;
                 }
 
                 if (_leakPhase == 0 && Main.menuMode != 0)
@@ -1620,8 +1632,12 @@ namespace ${MOD_INTERNAL_NAME}
                     foreach (object item in list)
                     {
                         if (item == null) continue;
-                        object pObj = item.GetType().GetProperty("Player", BindingFlags.Instance | BindingFlags.Public)?.GetValue(item);
-                        string pName = pObj?.GetType().GetField("name", BindingFlags.Instance | BindingFlags.Public)?.GetValue(pObj) as string;
+                        string pName = item.GetType().GetField("Name", BindingFlags.Instance | BindingFlags.Public)?.GetValue(item) as string;
+                        if (string.IsNullOrEmpty(pName))
+                        {
+                            object pObj = item.GetType().GetProperty("Player", BindingFlags.Instance | BindingFlags.Public)?.GetValue(item);
+                            pName = pObj?.GetType().GetField("name", BindingFlags.Instance | BindingFlags.Public)?.GetValue(pObj) as string;
+                        }
                         if (string.Equals(pName, preferred, StringComparison.OrdinalIgnoreCase))
                         {
                             chosen = item;
