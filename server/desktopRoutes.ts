@@ -979,7 +979,7 @@ export function createDesktopRoutes() {
     if (server.engine === 'tmodloader') {
       if (!processManager.isMapTeleportReady(server.id)) {
         return res.status(409).json({
-          error: 'Restart the server once to load the updated WorldgenPacketGuard v1.2.1 teleport module.',
+          error: 'Restart the server once to load WorldgenPacketGuard v1.4.0 for live map teleport and controls.',
         });
       }
       const file = resolveActiveWld(server.id);
@@ -989,10 +989,21 @@ export function createDesktopRoutes() {
           x < 10 || y < 10 || x >= meta.maxTilesX - 10 || y >= meta.maxTilesY - 10) {
         return res.status(400).json({ error: 'Choose a point inside the active world, away from its edges.' });
       }
-      command = `tshockermapmove ${player.id} ${Buffer.from(player.name).toString('base64')} ${meta.worldId} ${x} ${y}`;
-      const waitPromise = processManager.waitForTeleportResult(server.id, 3000);
-      if (!processManager.sendCommand(server, command)) {
-        return res.status(409).json({ error: 'Console unavailable.' });
+      const waitPromise = processManager.waitForTeleportResult(server.id, 3500);
+      const sent = processManager.isBridgeReady(server.id)
+        ? processManager.sendBridgeAction(server, 'teleport', {
+            slot: player.id,
+            name: player.name,
+            worldId: meta.worldId,
+            x,
+            y,
+          })
+        : processManager.sendCommand(
+            server,
+            `tshockermapmove ${player.id} ${Buffer.from(player.name).toString('base64')} ${meta.worldId} ${x} ${y}`
+          );
+      if (!sent) {
+        return res.status(409).json({ error: 'Live server bridge unavailable. Restart the server once to activate v1.4.0.' });
       }
       const result = await waitPromise;
       if (result && !result.ok) {

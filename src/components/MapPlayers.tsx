@@ -96,7 +96,7 @@ export function MovePlayer({ root, player, players, tile, worldId, close }: {
         {players.filter(p => p !== active && !p.dead).map(p => <option key={playerKey(p)}>{p.name}</option>)}
       </select>{destination && <p>Move {player.name} to {destination.name} at their current position?</p>}</>}
     {!active && <p>Player unavailable</p>}
-    {state && <p role="status">{state}</p>}
+    {state && <p role="status" className={sent ? 'text-emerald-300' : 'text-rose-300'}>{state}</p>}
     <div className="flex justify-end gap-2">
       <button onClick={close}>{sent ? 'Close' : 'Cancel'}</button>
       {!sent && <button className="atlas-action" disabled={busy || !active || (!tile && !destination)} onClick={confirm}>Confirm teleport</button>}

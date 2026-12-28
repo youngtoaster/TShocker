@@ -714,44 +714,56 @@ export function createAdminApiRouter() {
 
     if (server.mode !== 'remote' && processManager.isRunning(server.id)) {
       const normalized = cmd.startsWith('/') ? cmd.slice(1).trim() : cmd;
-      let toSend = normalized;
-      if (server.engine === 'tmodloader') {
-        const bridge = processManager.isBridgeReady(server.id);
+      if (server.engine === 'tmodloader' && processManager.isBridgeReady(server.id)) {
         const lower = normalized.toLowerCase();
         const [head, ...restParts] = normalized.split(/\s+/);
         const rest = restParts.join(' ');
         const h = head.toLowerCase();
-        if (bridge) {
-          if (h === 'broadcast' || h === 'bc') toSend = `tshockerctl broadcast ${rest}`;
-          else if (h === 'say') toSend = `tshockerctl broadcast ${rest}`;
-          else if (h === 'who' || h === 'online') toSend = 'tshockerctl who';
-          else if (h === 'worldinfo' || h === 'status') toSend = 'tshockerctl status';
-          else if (lower === 'time day' || lower === 'time dawn') toSend = 'tshockerctl time day';
-          else if (lower === 'time noon') toSend = 'tshockerctl time noon';
-          else if (lower === 'time night' || lower === 'time dusk') toSend = 'tshockerctl time night';
-          else if (lower === 'time midnight') toSend = 'tshockerctl time midnight';
-          else if (h === 'bloodmoon') toSend = rest ? `tshockerctl bloodmoon ${rest}` : 'tshockerctl bloodmoon toggle';
-          else if (h === 'eclipse') toSend = rest ? `tshockerctl eclipse ${rest}` : 'tshockerctl eclipse toggle';
-          else if (h === 'rain') toSend = rest ? `tshockerctl rain ${rest}` : 'tshockerctl rain toggle';
-          else if (h === 'butcher') toSend = rest ? `tshockerctl butcher ${rest}` : 'tshockerctl butcher';
-          else if (h === 'heal') toSend = 'tshockerctl heal';
-          else if (h === 'meteor') toSend = 'tshockerctl meteor';
-          else if (h === 'hardmode') toSend = rest ? `tshockerctl hardmode ${rest}` : 'tshockerctl hardmode toggle';
-          else if (h === 'save') toSend = 'tshockerctl save';
+        let sent = false;
+        if (h === 'broadcast' || h === 'bc' || h === 'say') sent = processManager.sendBridgeAction(server, 'broadcast', { value: rest });
+        else if (h === 'who' || h === 'online' || h === 'playing') sent = processManager.sendBridgeAction(server, 'who');
+        else if (h === 'worldinfo' || h === 'status') sent = processManager.sendBridgeAction(server, 'status');
+        else if (lower === 'time day' || lower === 'time dawn' || lower === 'dawn') sent = processManager.sendBridgeAction(server, 'time', { value: 'day' });
+        else if (lower === 'time noon' || lower === 'noon') sent = processManager.sendBridgeAction(server, 'time', { value: 'noon' });
+        else if (lower === 'time night' || lower === 'time dusk' || lower === 'dusk') sent = processManager.sendBridgeAction(server, 'time', { value: 'night' });
+        else if (lower === 'time midnight' || lower === 'midnight') sent = processManager.sendBridgeAction(server, 'time', { value: 'midnight' });
+        else if (h === 'bloodmoon') sent = processManager.sendBridgeAction(server, 'bloodmoon', { value: rest || 'toggle' });
+        else if (h === 'eclipse') sent = processManager.sendBridgeAction(server, 'eclipse', { value: rest || 'toggle' });
+        else if (h === 'rain') sent = processManager.sendBridgeAction(server, 'rain', { value: rest || 'toggle' });
+        else if (h === 'sandstorm') sent = processManager.sendBridgeAction(server, 'sandstorm', { value: rest || 'toggle' });
+        else if (h === 'invasion') sent = processManager.sendBridgeAction(server, 'invasion', { value: rest || 'toggle' });
+        else if (h === 'butcher') sent = processManager.sendBridgeAction(server, 'butcher', { value: rest });
+        else if (h === 'heal') sent = processManager.sendBridgeAction(server, 'heal');
+        else if (h === 'meteor' || h === 'dropmeteor') sent = processManager.sendBridgeAction(server, 'meteor');
+        else if (h === 'hardmode') sent = processManager.sendBridgeAction(server, 'hardmode', { value: rest || 'toggle' });
+        else if (h === 'settle') sent = processManager.sendBridgeAction(server, 'settle');
+        else if (h === 'save') sent = processManager.sendBridgeAction(server, 'save');
+        else if (h === 'kick') sent = processManager.sendBridgeAction(server, 'kick', { value: rest });
+        else if (h === 'ban') sent = processManager.sendBridgeAction(server, 'ban', { value: rest });
+        else if (h === 'tshockerctl' && restParts.length > 0) {
+          sent = processManager.sendBridgeAction(server, restParts[0], { value: restParts.slice(1).join(' ') });
         } else {
-          if (h === 'broadcast' || h === 'bc') toSend = `say ${rest}`;
-          else if (h === 'who' || h === 'online') toSend = 'playing';
-          else if (lower === 'time day' || lower === 'time dawn') toSend = 'dawn';
-          else if (lower === 'time noon') toSend = 'noon';
-          else if (lower === 'time night' || lower === 'time dusk') toSend = 'dusk';
-          else if (lower === 'time midnight') toSend = 'midnight';
+          sent = processManager.sendBridgeAction(server, 'raw', { value: normalized });
         }
-      } else if (server.engine === 'vanilla') {
+        appStore.scheduleSave();
+        if (!sent) {
+          return res.status(409).json({ error: 'Failed to queue command to live tModLoader bridge.', server: server.toDetail() });
+        }
+        return res.json({ output: [`Sent via live bridge: ${normalized}`], server: server.toDetail(), live: true });
+      }
+
+      let toSend = normalized;
+      if (server.engine === 'tmodloader' || server.engine === 'vanilla') {
+        const lower = normalized.toLowerCase();
         const [head, ...restParts] = normalized.split(/\s+/);
         const h = head.toLowerCase();
         const rest = restParts.join(' ');
         if (h === 'broadcast' || h === 'bc') toSend = `say ${rest}`;
         else if (h === 'who' || h === 'online') toSend = 'playing';
+        else if (lower === 'time day' || lower === 'time dawn') toSend = 'dawn';
+        else if (lower === 'time noon') toSend = 'noon';
+        else if (lower === 'time night' || lower === 'time dusk') toSend = 'dusk';
+        else if (lower === 'time midnight') toSend = 'midnight';
       }
       const ok = processManager.sendCommand(server, toSend);
       appStore.scheduleSave();
@@ -779,17 +791,17 @@ export function createAdminApiRouter() {
         return res.status(502).json({ error: pr.error || 'Remote broadcast failed.' });
       }
     } else if (processManager.isRunning(server.id)) {
-      const liveCmd =
-        server.engine === 'tshock'
-          ? `broadcast ${message}`
-          : server.engine === 'tmodloader' && processManager.isBridgeReady(server.id)
-          ? `tshockerctl broadcast ${message}`
-          : `say ${message}`;
-      const ok = processManager.sendCommand(server, liveCmd);
+      let ok = false;
+      if (server.engine === 'tmodloader' && processManager.isBridgeReady(server.id)) {
+        ok = processManager.sendBridgeAction(server, 'broadcast', { value: message });
+      } else {
+        const liveCmd = server.engine === 'tshock' ? `broadcast ${message}` : `say ${message}`;
+        ok = processManager.sendCommand(server, liveCmd);
+      }
       if (!ok) {
-        server.addLog('error', 'Broadcast', 'Failed to write broadcast to running server console.');
+        server.addLog('error', 'Broadcast', 'Failed to deliver broadcast to running server.');
         appStore.scheduleSave();
-        return res.status(409).json({ error: 'Server console is not accepting input right now.' });
+        return res.status(409).json({ error: 'Server console is not accepting input right now. Restart once to activate WorldgenPacketGuard v1.4.0.' });
       }
     }
     const entry = server.addBroadcast(message, req.body?.sender || 'Admin');
@@ -829,11 +841,24 @@ export function createAdminApiRouter() {
       }
     }
 
+    const isLocalLive = server.mode !== 'remote' && processManager.isRunning(server.id);
+    const tmlLiveBridge = isLocalLive && server.engine === 'tmodloader' && processManager.isBridgeReady(server.id);
+    const requireTmlBridge = (feature: string) => {
+      if (isLocalLive && server.engine === 'tmodloader' && !tmlLiveBridge) {
+        res.status(409).json({
+          error: `Restart this server once to load WorldgenPacketGuard v1.4.0 for live ${feature}.`,
+        });
+        return true;
+      }
+      return false;
+    };
+
     switch (action) {
       case 'save':
         server.world.lastSavedAt = new Date().toISOString();
-        if (server.mode !== 'remote' && processManager.isRunning(server.id)) {
-          processManager.sendCommand(server, server.engine === 'tmodloader' && processManager.isBridgeReady(server.id) ? 'tshockerctl save' : 'save');
+        if (isLocalLive) {
+          if (tmlLiveBridge) processManager.sendBridgeAction(server, 'save');
+          else processManager.sendCommand(server, 'save');
         }
         server.addLog('info', 'World', 'World saved.');
         break;
@@ -845,46 +870,55 @@ export function createAdminApiRouter() {
         if (value === 'noon') { server.world.dayTime = true; server.world.time = 27000; }
         if (value === 'night') { server.world.dayTime = false; server.world.time = 0; }
         if (value === 'midnight') { server.world.dayTime = false; server.world.time = 16200; }
-        if (server.mode !== 'remote' && processManager.isRunning(server.id)) {
-          if (server.engine === 'tshock') processManager.sendCommand(server, `time ${value}`);
-          else if (server.engine === 'tmodloader' && processManager.isBridgeReady(server.id)) processManager.sendCommand(server, `tshockerctl time ${value}`);
+        if (isLocalLive) {
+          if (tmlLiveBridge) processManager.sendBridgeAction(server, 'time', { value: String(value) });
+          else if (server.engine === 'tshock') processManager.sendCommand(server, `time ${value}`);
           else processManager.sendCommand(server, value === 'day' ? 'dawn' : value === 'night' ? 'dusk' : String(value));
         }
         server.addLog('info', 'World', `Time changed to ${value}.`);
         break;
       case 'bloodmoon':
+        if (requireTmlBridge('Blood Moon')) return;
         server.world.bloodMoon = typeof value === 'boolean' ? value : !server.world.bloodMoon;
-        if (server.mode !== 'remote' && processManager.isRunning(server.id)) {
-          if (server.engine === 'tshock') processManager.sendCommand(server, 'bloodmoon');
-          else if (server.engine === 'tmodloader' && processManager.isBridgeReady(server.id)) processManager.sendCommand(server, `tshockerctl bloodmoon ${server.world.bloodMoon ? 'on' : 'off'}`);
+        if (isLocalLive) {
+          if (tmlLiveBridge) processManager.sendBridgeAction(server, 'bloodmoon', { value: server.world.bloodMoon ? 'on' : 'off' });
+          else if (server.engine === 'tshock') processManager.sendCommand(server, 'bloodmoon');
         }
         server.addLog('info', 'World', `Blood Moon ${server.world.bloodMoon ? 'enabled' : 'disabled'}.`);
         break;
       case 'eclipse':
+        if (requireTmlBridge('Solar Eclipse')) return;
         server.world.eclipse = typeof value === 'boolean' ? value : !server.world.eclipse;
-        if (server.mode !== 'remote' && processManager.isRunning(server.id)) {
-          if (server.engine === 'tshock') processManager.sendCommand(server, 'eclipse');
-          else if (server.engine === 'tmodloader' && processManager.isBridgeReady(server.id)) processManager.sendCommand(server, `tshockerctl eclipse ${server.world.eclipse ? 'on' : 'off'}`);
+        if (isLocalLive) {
+          if (tmlLiveBridge) processManager.sendBridgeAction(server, 'eclipse', { value: server.world.eclipse ? 'on' : 'off' });
+          else if (server.engine === 'tshock') processManager.sendCommand(server, 'eclipse');
         }
         server.addLog('info', 'World', `Solar Eclipse ${server.world.eclipse ? 'enabled' : 'disabled'}.`);
         break;
       case 'rain':
+        if (requireTmlBridge('Rain')) return;
         server.world.rain = typeof value === 'boolean' ? value : !server.world.rain;
-        if (server.mode !== 'remote' && processManager.isRunning(server.id)) {
-          if (server.engine === 'tshock') processManager.sendCommand(server, 'rain');
-          else if (server.engine === 'tmodloader' && processManager.isBridgeReady(server.id)) processManager.sendCommand(server, `tshockerctl rain ${server.world.rain ? 'on' : 'off'}`);
+        if (isLocalLive) {
+          if (tmlLiveBridge) processManager.sendBridgeAction(server, 'rain', { value: server.world.rain ? 'on' : 'off' });
+          else if (server.engine === 'tshock') processManager.sendCommand(server, 'rain');
         }
         server.addLog('info', 'World', `Rain ${server.world.rain ? 'enabled' : 'disabled'}.`);
         break;
       case 'sandstorm':
+        if (requireTmlBridge('Sandstorm')) return;
         server.world.sandstorm = typeof value === 'boolean' ? value : !server.world.sandstorm;
+        if (isLocalLive) {
+          if (tmlLiveBridge) processManager.sendBridgeAction(server, 'sandstorm', { value: server.world.sandstorm ? 'on' : 'off' });
+          else if (server.engine === 'tshock') processManager.sendCommand(server, 'sandstorm');
+        }
         server.addLog('info', 'World', `Sandstorm ${server.world.sandstorm ? 'enabled' : 'disabled'}.`);
         break;
       case 'hardmode':
+        if (requireTmlBridge('Hardmode')) return;
         server.world.hardmode = typeof value === 'boolean' ? value : !server.world.hardmode;
-        if (server.mode !== 'remote' && processManager.isRunning(server.id)) {
-          if (server.engine === 'tshock') processManager.sendCommand(server, 'hardmode');
-          else if (server.engine === 'tmodloader' && processManager.isBridgeReady(server.id)) processManager.sendCommand(server, `tshockerctl hardmode ${server.world.hardmode ? 'on' : 'off'}`);
+        if (isLocalLive) {
+          if (tmlLiveBridge) processManager.sendBridgeAction(server, 'hardmode', { value: server.world.hardmode ? 'on' : 'off' });
+          else if (server.engine === 'tshock') processManager.sendCommand(server, 'hardmode');
         }
         server.addLog('info', 'World', `Hardmode ${server.world.hardmode ? 'enabled' : 'disabled'}.`);
         break;
@@ -893,22 +927,28 @@ export function createAdminApiRouter() {
         server.addLog('info', 'World', `AutoSave ${server.settings.AutoSave ? 'enabled' : 'disabled'}.`);
         break;
       case 'meteor':
+        if (requireTmlBridge('Drop meteor')) return;
         server.world.meteorsDropped += 1;
-        if (server.mode !== 'remote' && processManager.isRunning(server.id)) {
-          if (server.engine === 'tshock') processManager.sendCommand(server, 'dropmeteor');
-          else if (server.engine === 'tmodloader' && processManager.isBridgeReady(server.id)) processManager.sendCommand(server, 'tshockerctl meteor');
+        if (isLocalLive) {
+          if (tmlLiveBridge) processManager.sendBridgeAction(server, 'meteor');
+          else if (server.engine === 'tshock') processManager.sendCommand(server, 'dropmeteor');
         }
         server.addLog('info', 'World', 'Dropped a meteor.');
         break;
       case 'invasion':
+        if (requireTmlBridge('Invasion')) return;
         server.world.invasionSize = server.world.invasionSize > 0 ? 0 : Number(value) || 120;
+        if (isLocalLive && tmlLiveBridge) {
+          processManager.sendBridgeAction(server, 'invasion', { value: server.world.invasionSize > 0 ? 'goblin' : 'off' });
+        }
         server.addLog('info', 'World', server.world.invasionSize > 0 ? `Started invasion (${server.world.invasionSize}).` : 'Ended invasion.');
         break;
       case 'butcher': {
+        if (requireTmlBridge('Butcher NPCs')) return;
         const killFriendly = Boolean(value);
-        if (server.mode !== 'remote' && processManager.isRunning(server.id)) {
-          if (server.engine === 'tshock') processManager.sendCommand(server, killFriendly ? 'butcher -f' : 'butcher');
-          else if (server.engine === 'tmodloader' && processManager.isBridgeReady(server.id)) processManager.sendCommand(server, killFriendly ? 'tshockerctl butcher friendly' : 'tshockerctl butcher');
+        if (isLocalLive) {
+          if (tmlLiveBridge) processManager.sendBridgeAction(server, 'butcher', { value: killFriendly ? 'friendly' : '' });
+          else if (server.engine === 'tshock') processManager.sendCommand(server, killFriendly ? 'butcher -f' : 'butcher');
         }
         const before = server.world.npcs.length;
         server.world.npcs = killFriendly ? [] : server.world.npcs.filter((n) => n.friendly);
@@ -1111,18 +1151,32 @@ export function createAdminApiRouter() {
       }
     }
 
+    const localLive = server.mode !== 'remote' && processManager.isRunning(server.id);
     if (action === 'mute') {
       player.mute = true;
+      if (localLive && server.engine === 'tshock') processManager.sendCommand(server, `mute "${player.name}"`);
       server.addLog('info', 'Players', `Muted ${player.name}.`);
     } else if (action === 'unmute') {
       player.mute = false;
+      if (localLive && server.engine === 'tshock') processManager.sendCommand(server, `mute "${player.name}"`);
       server.addLog('info', 'Players', `Unmuted ${player.name}.`);
     } else if (action === 'kick') {
+      if (localLive) {
+        if (server.engine === 'tmodloader' && processManager.isBridgeReady(server.id)) processManager.sendBridgeAction(server, 'kick', { value: player.name });
+        else if (server.engine === 'tshock') processManager.sendCommand(server, `kick "${player.name}" "${req.body?.reason || 'Kicked by admin'}"`);
+        else processManager.sendCommand(server, `kick ${player.name}`);
+      }
       server.players = server.players.filter((p) => p !== player);
       server.addLog('warn', 'Players', `Kicked ${player.name}: ${req.body?.reason || 'Kicked by admin'}`);
     } else if (action === 'kill') {
+      if (localLive && server.engine === 'tshock') processManager.sendCommand(server, `kill "${player.name}"`);
       server.addLog('info', 'Players', `Killed ${player.name}.`);
     } else if (action === 'ban') {
+      if (localLive) {
+        if (server.engine === 'tmodloader' && processManager.isBridgeReady(server.id)) processManager.sendBridgeAction(server, 'ban', { value: player.name });
+        else if (server.engine === 'tshock') processManager.sendCommand(server, `ban add "name:${player.name}" "${req.body?.reason || 'Banned from console'}"`);
+        else processManager.sendCommand(server, `ban ${player.name}`);
+      }
       server.insertBan(`name:${player.name}`, req.body?.reason || 'Banned from console', 'Admin');
     } else {
       return res.status(400).json({ error: 'Invalid player action.' });
