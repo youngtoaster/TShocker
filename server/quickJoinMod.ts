@@ -482,8 +482,8 @@ namespace ${MOD_INTERNAL_NAME}
         // Corruption Spread + Glitch takeover state
         private int _leakPhase; // 0 = idle, 1 = corruption spreading, 2 = fade out
         private float _leakTimer;
-        private const float LeakDuration = 0.96f;
-        private const float FadeOutDuration = 0.34f;
+        private const float LeakDuration = 3.40f;
+        private const float FadeOutDuration = 0.42f;
         private int _originLeft;
         private int _originTop;
         private int _originW;
@@ -492,8 +492,8 @@ namespace ${MOD_INTERNAL_NAME}
         private float[] _dripSpeeds;
         private float[] _topOffsets;
         private float[] _sideOffsets;
-        private const int DripColumns = 48;
-        private const int SideRows = 28;
+        private const int DripColumns = 56;
+        private const int SideRows = 32;
         private Random _glitchRng = new Random(9021);
 
         // Cached reflection members (zero compile-time FNA/ReLogic/TerrariaHooks refs)
@@ -1132,9 +1132,38 @@ namespace ${MOD_INTERNAL_NAME}
                 int dy;
                 if (inGameSettings)
                 {
-                    // Place snugly right above the blue "Settings Menu" panel header
+                    // Expand Terraria's blue Settings panel upward behind the logo and shift "Settings Menu" down cleanly
+                    int panelW = Math.Min(670, Main.screenWidth - 40);
+                    int panelLeft = (Main.screenWidth - panelW) / 2;
                     float panelTop = Main.screenHeight * 0.5f - 230f;
-                    dy = Math.Max(6, (int)(panelTop - dh + 38f));
+                    int extTop = Math.Max(6, (int)(panelTop - dh + 6f));
+                    int extBottom = (int)(panelTop + 56f);
+                    int extH = Math.Max(1, extBottom - extTop);
+
+                    object panelBorder = _colorCtor.Invoke(new object[] { 19, 17, 56, 225 });
+                    object panelFill = _colorCtor.Invoke(new object[] { 63, 65, 151, 200 });
+                    // Draw matching blue extension with rounded-feeling top corners
+                    FillRect(sb, panelLeft + 4, extTop, panelW - 8, 2, panelBorder);
+                    FillRect(sb, panelLeft + 2, extTop + 2, panelW - 4, 2, panelBorder);
+                    FillRect(sb, panelLeft, extTop + 4, panelW, extH - 4, panelBorder);
+                    FillRect(sb, panelLeft + 4, extTop + 2, panelW - 8, 2, panelFill);
+                    FillRect(sb, panelLeft + 2, extTop + 4, panelW - 4, extH - 4, panelFill);
+
+                    // Draw transparent custom logo cleanly centered inside the expanded blue header
+                    dy = extTop + 10;
+                    object rect = _rectCtor.Invoke(new object[] { dx, dy, dw, dh });
+                    DrawAnimatedTex(sb, _customLogoTex, rect, f, srcW, srcH, LogoFrameCount);
+
+                    // Redraw "Settings Menu" cleanly BELOW the logo right above General / Volume
+                    if (_subFont != null)
+                    {
+                        string heading = "Settings Menu";
+                        Measure(_subFont, heading, out float hw, out float _);
+                        float hx = Main.screenWidth * 0.5f - hw * 0.95f * 0.5f;
+                        float hy = panelTop + 26f;
+                        DrawText(sb, _subFont, heading, hx, hy, _whiteColor, 0.95f);
+                    }
+                    return;
                 }
                 else
                 {
@@ -1144,8 +1173,8 @@ namespace ${MOD_INTERNAL_NAME}
                 }
 
                 // Pure alpha transparency — NO dark rectangle or border bars behind the logo!
-                object rect = _rectCtor.Invoke(new object[] { dx, dy, dw, dh });
-                DrawAnimatedTex(sb, _customLogoTex, rect, f, srcW, srcH, LogoFrameCount);
+                object menuRect = _rectCtor.Invoke(new object[] { dx, dy, dw, dh });
+                DrawAnimatedTex(sb, _customLogoTex, menuRect, f, srcW, srcH, LogoFrameCount);
             }
             else if (!string.IsNullOrEmpty(LogoText))
             {
@@ -1359,7 +1388,8 @@ namespace ${MOD_INTERNAL_NAME}
             object titleColor = hovered ? _whiteColor : ColorLerp(_whiteColor, _goldColor, 0.35f + pulse * 0.25f);
             DrawText(sb, activeTitleFont, ButtonLabel, tx, ty, titleColor, titleScale);
 
-            string activeSub = hovered ? ("CONNECT -> " + TargetHost + ":" + TargetPort) : subText;
+            // Hide server IP/domain on hover!
+            string activeSub = hovered ? "CLICK TO CONNECT" : subText;
             float subScale = 0.82f * _hoverScale;
             Measure(_subFont, activeSub, out float ssw, out float _);
             float sx = centerX - ssw * subScale * 0.5f;
@@ -1408,20 +1438,25 @@ namespace ${MOD_INTERNAL_NAME}
             int sw = Main.screenWidth;
             int sh = Main.screenHeight;
 
-            float impact = Math.Clamp(p / 0.14f, 0f, 1f);
-            float flood = Math.Clamp((p - 0.10f) / 0.72f, 0f, 1f);
+            // 4-Act Cinematic Sequence (~3.4s):
+            //   Act I   (0.00..0.12): Rift ignition burst + shockwaves + RGB shake
+            //   Act II  (0.08..0.55): Slow 56-vein Corruption spread + glitch scanlines
+            //   Act III (0.48..0.82): Full corruption + drifting embers + dramatic logo/title reveal
+            //   Act IV  (0.80..1.00): Expanding emerald-magenta rift slit revealing the world load!
+            float impact = Math.Clamp(p / 0.12f, 0f, 1f);
+            float flood = Math.Clamp((p - 0.08f) / 0.48f, 0f, 1f);
             float easedFlood = flood * flood * (3f - 2f * flood);
 
             // Creeping abyssal purple vignette veil
-            float veilAlpha = Math.Clamp(easedFlood * 1.15f, 0f, 1f) * 0.55f;
+            float veilAlpha = Math.Clamp(easedFlood * 1.1f, 0f, 1f) * 0.65f;
             if (veilAlpha > 0.01f)
                 FillRect(sb, 0, 0, sw, sh, _colorCtor.Invoke(new object[] { 12, 4, 22, (int)(veilAlpha * 255) }));
 
-            object edgeGlow = ColorLerp(_corruptMagenta, ColorLerp(_corruptPurple, _emeraldColor, (float)(Math.Sin(t * 14f) * 0.5 + 0.5)), 0.35f);
+            object edgeGlow = ColorLerp(_corruptMagenta, ColorLerp(_corruptPurple, _emeraldColor, (float)(Math.Sin(t * 10f) * 0.5 + 0.5)), 0.38f);
 
             // Chromatic RGB glitch jitter on origin button
-            int shakeX = p < 0.35f ? _glitchRng.Next(-8, 9) : 0;
-            int shakeY = p < 0.35f ? _glitchRng.Next(-4, 5) : 0;
+            int shakeX = p < 0.25f ? _glitchRng.Next(-10, 11) : 0;
+            int shakeY = p < 0.25f ? _glitchRng.Next(-5, 6) : 0;
 
             float coreGrow = Math.Clamp(flood * 1.12f, 0f, 1f);
             int curLeft = (int)MathHelperLerp(_originLeft + shakeX, -24, coreGrow * coreGrow);
@@ -1431,14 +1466,13 @@ namespace ${MOD_INTERNAL_NAME}
 
             FillRect(sb, curLeft, curTop, curRight - curLeft, curBot - curTop, _corruptVoid);
 
-            // 48 jagged Corruption veins spreading downward & crawling upward across the entire menu
+            // 56 jagged Corruption veins spreading outward across the whole menu
             float colW = (float)sw / DripColumns;
             for (int i = 0; i < DripColumns; i++)
             {
                 int cx = (int)(i * colW);
                 int cw = (int)Math.Ceiling(colW) + 1;
 
-                // Downward dripping corruption vein
                 float local = Math.Clamp((flood - _dripOffsets[i]) / Math.Max(0.16f, 0.72f - _dripOffsets[i]), 0f, 1f);
                 float dropProg = local * local * _dripSpeeds[i];
                 int dripStart = _originTop + _originH - 8;
@@ -1446,12 +1480,11 @@ namespace ${MOD_INTERNAL_NAME}
                 if (dripLen > 0)
                 {
                     FillRect(sb, cx, dripStart, cw, dripLen, _corruptVoid);
-                    FillRect(sb, cx, dripStart + Math.Max(0, dripLen - 28), cw, 22, _corruptDeep);
-                    FillRect(sb, cx, dripStart + Math.Max(0, dripLen - 10), cw, 7, _corruptPurple);
-                    FillRect(sb, cx, dripStart + Math.Max(0, dripLen - 4), cw, 4, (i % 3 == 0) ? _corruptMagenta : edgeGlow);
+                    FillRect(sb, cx, dripStart + Math.Max(0, dripLen - 34), cw, 26, _corruptDeep);
+                    FillRect(sb, cx, dripStart + Math.Max(0, dripLen - 12), cw, 8, _corruptPurple);
+                    FillRect(sb, cx, dripStart + Math.Max(0, dripLen - 5), cw, 5, (i % 3 == 0) ? _corruptMagenta : edgeGlow);
                 }
 
-                // Upward spreading corruption spires
                 float upLocal = Math.Clamp((flood - _topOffsets[i]) / Math.Max(0.18f, 0.74f - _topOffsets[i]), 0f, 1f);
                 float upProg = upLocal * upLocal * _dripSpeeds[(i * 11 + 5) % DripColumns];
                 int upBottom = _originTop + 10;
@@ -1460,13 +1493,13 @@ namespace ${MOD_INTERNAL_NAME}
                 {
                     int upTop = upBottom - upLen;
                     FillRect(sb, cx, upTop, cw, upLen, _corruptVoid);
-                    FillRect(sb, cx, upTop, cw, 22, _corruptDeep);
-                    FillRect(sb, cx, upTop, cw, 8, _corruptPurple);
-                    FillRect(sb, cx, upTop, cw, 4, (i % 4 == 0) ? _emeraldColor : _corruptMagenta);
+                    FillRect(sb, cx, upTop, cw, 26, _corruptDeep);
+                    FillRect(sb, cx, upTop, cw, 9, _corruptPurple);
+                    FillRect(sb, cx, upTop, cw, 5, (i % 4 == 0) ? _emeraldColor : _corruptMagenta);
                 }
             }
 
-            // Sideways creeping corruption bands left & right
+            // Sideways creeping corruption bands
             float rowH = (float)sh / SideRows;
             for (int r = 0; r < SideRows; r++)
             {
@@ -1482,45 +1515,67 @@ namespace ${MOD_INTERNAL_NAME}
                     {
                         int lx = _originLeft - leftLen;
                         FillRect(sb, lx, ry, leftLen, rh, _corruptVoid);
-                        FillRect(sb, lx, ry, 14, rh, _corruptDeep);
-                        FillRect(sb, lx, ry, 4, rh, _corruptMagenta);
+                        FillRect(sb, lx, ry, 18, rh, _corruptDeep);
+                        FillRect(sb, lx, ry, 5, rh, _corruptMagenta);
                     }
                     if (rightLen > 0)
                     {
                         int rx = _originLeft + _originW;
                         FillRect(sb, rx, ry, rightLen, rh, _corruptVoid);
-                        FillRect(sb, rx + rightLen - 14, ry, 14, rh, _corruptDeep);
-                        FillRect(sb, rx + rightLen - 4, ry, 4, rh, _corruptMagenta);
+                        FillRect(sb, rx + rightLen - 18, ry, 18, rh, _corruptDeep);
+                        FillRect(sb, rx + rightLen - 5, ry, 5, rh, _corruptMagenta);
                     }
                 }
             }
 
-            // Horizontal RGB glitch scanline tears ripping across screen
-            int tearCount = p < 0.85f ? 9 : 4;
+            // Solid full-screen abyssal cover once spread completes
+            if (p > 0.50f)
+            {
+                float coverA = Math.Clamp((p - 0.50f) / 0.10f, 0f, 1f);
+                FillRect(sb, 0, 0, sw, sh, _colorCtor.Invoke(new object[] { 8, 4, 14, (int)(coverA * 255) }));
+            }
+
+            // Drifting glowing corruption embers & rift sparks inside Act III
+            if (p > 0.44f && p < 0.96f)
+            {
+                float emberAlpha = Math.Clamp((p - 0.44f) / 0.15f, 0f, 1f) * Math.Clamp((0.98f - p) / 0.12f, 0f, 1f);
+                for (int e = 0; e < 26; e++)
+                {
+                    float ex = ((e * 173 + t * (40 + (e % 5) * 18)) % (sw + 60)) - 30;
+                    float ey = ((e * 97 - t * (55 + (e % 4) * 22)) % (sh + 60));
+                    if (ey < 0) ey += sh + 60;
+                    int sz = 3 + (e % 4) * 2;
+                    object ec = e % 3 == 0 ? _corruptMagenta : e % 3 == 1 ? _emeraldColor : _goldColor;
+                    FillRect(sb, (int)ex, (int)ey, sz, sz, ColorMul(ec, emberAlpha * 0.65f));
+                }
+            }
+
+            // Horizontal RGB glitch scanline tears (heavy during spread, settling during reveal)
+            int tearCount = p < 0.62f ? 11 : p < 0.85f ? 4 : 0;
             for (int k = 0; k < tearCount; k++)
             {
                 int gy = _glitchRng.Next(0, sh);
-                int gh = _glitchRng.Next(2, 10);
+                int gh = _glitchRng.Next(2, 11);
                 int gx = _glitchRng.Next(-30, sw / 2);
                 int gw = _glitchRng.Next(120, Math.Max(160, sw));
                 object gCol = k % 3 == 0
-                    ? ColorMul(_corruptMagenta, 0.42f)
+                    ? ColorMul(_corruptMagenta, p < 0.62f ? 0.45f : 0.22f)
                     : k % 3 == 1
-                    ? ColorMul(_cyanColor, 0.32f)
-                    : ColorMul(_corruptPurple, 0.48f);
+                    ? ColorMul(_cyanColor, p < 0.62f ? 0.34f : 0.16f)
+                    : ColorMul(_corruptPurple, p < 0.62f ? 0.50f : 0.24f);
                 FillRect(sb, gx, gy, gw, gh, gCol);
             }
 
-            // Expanding double shockwave rings from button
-            if (p < 0.58f)
+            // Triple expanding shockwave rings at ignition
+            if (p < 0.38f)
             {
-                for (int ring = 0; ring < 2; ring++)
+                for (int ring = 0; ring < 3; ring++)
                 {
-                    float rp = Math.Clamp((p - ring * 0.08f) / 0.50f, 0f, 1f);
+                    float rp = Math.Clamp((p - ring * 0.05f) / 0.30f, 0f, 1f);
                     if (rp <= 0f || rp >= 1f) continue;
-                    int pad = (int)(rp * rp * 320f);
-                    int th = Math.Max(2, (int)((1f - rp) * 9f));
-                    object rc = ColorMul(ring == 0 ? _corruptMagenta : _emeraldColor, (1f - rp) * 0.9f);
+                    int pad = (int)(rp * rp * 420f);
+                    int th = Math.Max(2, (int)((1f - rp) * 10f));
+                    object rc = ColorMul(ring == 0 ? _corruptMagenta : ring == 1 ? _corruptPurple : _emeraldColor, (1f - rp) * 0.9f);
                     FillRect(sb, _originLeft - pad, _originTop - pad, _originW + pad * 2, th, rc);
                     FillRect(sb, _originLeft - pad, _originTop + _originH + pad - th, _originW + pad * 2, th, rc);
                     FillRect(sb, _originLeft - pad, _originTop - pad, th, _originH + pad * 2, rc);
@@ -1528,42 +1583,77 @@ namespace ${MOD_INTERNAL_NAME}
                 }
             }
 
-            // Initial bright violet-white rift flash
             if (impact < 1f)
-                FillRect(sb, _originLeft, _originTop, _originW, _originH, ColorMul(_whiteColor, (1f - impact) * 0.9f));
+                FillRect(sb, _originLeft, _originTop, _originW, _originH, ColorMul(_whiteColor, (1f - impact) * 0.92f));
 
-            // Full abyssal corruption coverage
-            if (p > 0.78f)
+            // Act III: Dramatic center Logo + Portal Title Reveal with settling chromatic aberration
+            float revealA = Math.Clamp((p - 0.48f) / 0.18f, 0f, 1f);
+            float settle = Math.Clamp((p - 0.52f) / 0.24f, 0f, 1f);
+            float centerX = sw * 0.5f;
+            float centerY = sh * 0.5f;
+
+            if (revealA > 0.02f)
             {
-                float coverA = Math.Clamp((p - 0.78f) / 0.14f, 0f, 1f);
-                FillRect(sb, 0, 0, sw, sh, _colorCtor.Invoke(new object[] { 8, 4, 14, (int)(coverA * 255) }));
+                float fadeEnd = p > 0.86f ? Math.Clamp((1f - p) / 0.14f, 0f, 1f) : 1f;
+                float a = revealA * fadeEnd;
+
+                // Soft glowing rift aura behind center logo/title
+                float pulse = (float)(Math.Sin(t * 7f) * 0.5 + 0.5);
+                FillRect(sb, (int)(centerX - 240), (int)(centerY - 120), 480, 240, ColorMul(_corruptPurple, a * (0.14f + pulse * 0.08f)));
+                FillRect(sb, (int)(centerX - 180), (int)(centerY - 80), 360, 160, ColorMul(_corruptMagenta, a * (0.10f + pulse * 0.06f)));
+
+                float textTopY = centerY - 18f;
+                if (_customLogoTex != null && _logoW > 0 && _logoH > 0)
+                {
+                    int srcW = LogoFrameCount > 1 && LogoFrameW > 0 ? LogoFrameW : _logoW;
+                    int srcH = LogoFrameCount > 1 && LogoFrameH > 0 ? LogoFrameH : _logoH;
+                    int f = AdvanceAnimFrame(ref _logoFrame, ref _logoTimerMs, ref _logoLastTime, LogoFrameCount, LogoDelaysMs);
+                    float maxW = Math.Min(640f, sw * 0.56f);
+                    float maxH = 220f;
+                    float baseScale = Math.Min(maxW / srcW, maxH / srcH);
+                    float popScale = baseScale * (0.76f + 0.24f * (1f - (1f - settle) * (1f - settle)));
+                    int dw = Math.Max(1, (int)(srcW * popScale));
+                    int dh = Math.Max(1, (int)(srcH * popScale));
+                    int dx = (int)(centerX - dw * 0.5f);
+                    int dy = (int)(centerY - dh * 0.62f - 18f);
+                    object rect = _rectCtor.Invoke(new object[] { dx, dy, dw, dh });
+                    DrawAnimatedTex(sb, _customLogoTex, rect, f, srcW, srcH, LogoFrameCount);
+                    textTopY = dy + dh + 14f;
+                }
+                else
+                {
+                    Measure(_titleFont, ButtonLabel, out float tw, out float th);
+                    float ts = 1.05f + (1f - settle) * 0.35f;
+                    float tx = centerX - tw * ts * 0.5f;
+                    float ty = centerY - th * ts * 0.78f;
+                    int ghostOff = p < 0.76f ? _glitchRng.Next(2, Math.Max(3, (int)((1f - settle) * 14f) + 2)) : 1;
+                    DrawText(sb, _titleFont, ButtonLabel, tx - ghostOff, ty, ColorMul(_corruptMagenta, a * 0.7f), ts);
+                    DrawText(sb, _titleFont, ButtonLabel, tx + ghostOff, ty, ColorMul(_cyanColor, a * 0.7f), ts);
+                    DrawText(sb, _titleFont, ButtonLabel, tx, ty, ColorMul(_whiteColor, a), ts);
+                    textTopY = centerY + 18f;
+                }
+
+                string status = AutoSelectFirst ? "ENTERING REALM..." : "SELECTING CHARACTER...";
+                Measure(_subFont, status, out float subw, out float _);
+                DrawText(sb, _subFont, status, centerX - subw * 0.95f * 0.5f, textTopY, ColorMul(edgeGlow, a), 0.95f);
+
+                int barW = 340;
+                int barH = 6;
+                int bx = (int)(centerX - barW * 0.5f);
+                int by = (int)(textTopY + 30f);
+                float barProg = Math.Clamp((p - 0.15f) / 0.72f, 0f, 1f);
+                FillRect(sb, bx, by, barW, barH, ColorMul(_whiteColor, a * 0.16f));
+                FillRect(sb, bx, by, (int)(barW * barProg), barH, ColorMul(ColorLerp(_corruptMagenta, _emeraldColor, barProg), a));
             }
 
-            // Chromatic RGB ghosted portal title emerging from the corruption
-            float textA = Math.Clamp((p - 0.38f) / 0.30f, 0f, 1f);
-            if (textA > 0.02f)
+            // Act IV (0.80..1.00): Dramatic horizontal rift slit reveal opening into the world!
+            if (p > 0.80f)
             {
-                float centerX = sw * 0.5f;
-                float centerY = sh * 0.5f;
-                Measure(_titleFont, ButtonLabel, out float tw, out float th);
-                float ts = 0.94f + (1f - textA) * 0.22f;
-                float tx = centerX - tw * ts * 0.5f;
-                float ty = centerY - th * ts * 0.78f;
-                int ghostOff = p < 0.85f ? _glitchRng.Next(2, 6) : 2;
-                DrawText(sb, _titleFont, ButtonLabel, tx - ghostOff, ty, ColorMul(_corruptMagenta, textA * 0.65f), ts);
-                DrawText(sb, _titleFont, ButtonLabel, tx + ghostOff, ty, ColorMul(_cyanColor, textA * 0.65f), ts);
-                DrawText(sb, _titleFont, ButtonLabel, tx, ty, ColorMul(_whiteColor, textA), ts);
-
-                string status = (AutoSelectFirst ? "ENTERING " : "OPENING RIFT  ") + TargetHost + ":" + TargetPort;
-                Measure(_subFont, status, out float subw, out float _);
-                DrawText(sb, _subFont, status, centerX - subw * 0.95f * 0.5f, centerY + 18f, ColorMul(edgeGlow, textA), 0.95f);
-
-                int barW = 300;
-                int barH = 5;
-                int bx = (int)(centerX - barW * 0.5f);
-                int by = (int)(centerY + 46f);
-                FillRect(sb, bx, by, barW, barH, ColorMul(_whiteColor, textA * 0.16f));
-                FillRect(sb, bx, by, (int)(barW * p), barH, ColorMul(ColorLerp(_corruptMagenta, _emeraldColor, p), textA));
+                float riftP = Math.Clamp((p - 0.80f) / 0.20f, 0f, 1f);
+                int beamH = (int)(riftP * riftP * sh * 0.42f) + 4;
+                float flashA = riftP < 0.55f ? riftP / 0.55f : 1f - (riftP - 0.55f) / 0.45f;
+                FillRect(sb, 0, (int)(centerY - beamH * 0.5f), sw, beamH, ColorMul(_emeraldColor, flashA * 0.35f));
+                FillRect(sb, 0, (int)(centerY - Math.Max(2, beamH * 0.25f)), sw, Math.Max(4, beamH / 2), ColorMul(_whiteColor, flashA * 0.75f));
             }
 
             if (p >= 1f)
