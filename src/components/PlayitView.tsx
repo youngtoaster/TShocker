@@ -42,6 +42,98 @@ const POS_OPTIONS: Array<{ id: QuickJoinButtonPosition; label: string; style: Re
   { id: 'bottom-right', label: 'Bottom right', style: { bottom: '10%', right: '4%' } },
 ];
 
+async function decodeAnimatedGifToSpriteSheet(
+  file: File,
+  maxW: number,
+  maxH: number,
+  maxFrames: number
+): Promise<{
+  dataUrl: string;
+  animMeta: { frameWidth: number; frameHeight: number; frameCount: number; delaysMs: number[] } | null;
+  previewGifDataUrl: string | null;
+}> {
+  const ImageDecoderCtor = (window as any).ImageDecoder;
+  if (!ImageDecoderCtor) {
+    const dataUrl = await resizeImageToPngDataUrl(file, maxW, maxH);
+    return { dataUrl, animMeta: null, previewGifDataUrl: null };
+  }
+
+  const rawBytes = new Uint8Array(await file.arrayBuffer());
+  const decoder = new ImageDecoderCtor({ data: rawBytes, type: 'image/gif' });
+  try {
+    await decoder.tracks.ready;
+    const track = decoder.tracks.selectedTrack;
+    const totalFrames = Math.max(1, Number(track?.frameCount || 1));
+
+    // Read original GIF as data URL for crisp animated preview in TShocker
+    let previewGifDataUrl: string | null = null;
+    if (file.size <= 5 * 1024 * 1024) {
+      previewGifDataUrl = await new Promise<string>((resolve, reject) => {
+        const fr = new FileReader();
+        fr.onload = () => resolve(String(fr.result));
+        fr.onerror = () => reject(new Error('Failed to read GIF.'));
+        fr.readAsDataURL(file);
+      });
+    }
+
+    if (totalFrames <= 1) {
+      const dataUrl = await resizeImageToPngDataUrl(file, maxW, maxH);
+      return { dataUrl, animMeta: null, previewGifDataUrl };
+    }
+
+    // Evenly sample frame indices if GIF exceeds maxFrames, preserving loop duration
+    const indices: number[] = [];
+    if (totalFrames <= maxFrames) {
+      for (let i = 0; i < totalFrames; i++) indices.push(i);
+    } else {
+      for (let i = 0; i < maxFrames; i++) {
+        indices.push(Math.min(totalFrames - 1, Math.floor((i * totalFrames) / maxFrames)));
+      }
+    }
+
+    const firstDecoded = await decoder.decode({ frameIndex: indices[0], completeFramesOnly: true });
+    const srcW = firstDecoded.image.displayWidth || firstDecoded.image.codedWidth;
+    const srcH = firstDecoded.image.displayHeight || firstDecoded.image.codedHeight;
+    const scale = Math.min(1, maxW / srcW, maxH / srcH);
+    const frameW = Math.max(1, Math.round(srcW * scale));
+    const frameH = Math.max(1, Math.round(srcH * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = frameW;
+    canvas.height = frameH * indices.length;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      firstDecoded.image.close();
+      throw new Error('Canvas unavailable.');
+    }
+
+    const delaysMs: number[] = [];
+    const durationScale = totalFrames / indices.length;
+    for (let i = 0; i < indices.length; i++) {
+      const decoded = i === 0 ? firstDecoded : await decoder.decode({ frameIndex: indices[i], completeFramesOnly: true });
+      const img = decoded.image;
+      ctx.drawImage(img, 0, i * frameH, frameW, frameH);
+      const rawUs = Number(img.duration || 100_000); // microseconds
+      const ms = Math.max(25, Math.min(2000, Math.round((rawUs / 1000) * durationScale)));
+      delaysMs.push(ms);
+      img.close();
+    }
+
+    return {
+      dataUrl: canvas.toDataURL('image/png'),
+      animMeta: {
+        frameWidth: frameW,
+        frameHeight: frameH,
+        frameCount: indices.length,
+        delaysMs,
+      },
+      previewGifDataUrl,
+    };
+  } finally {
+    try { decoder.close(); } catch {}
+  }
+}
+
 async function resizeImageToPngDataUrl(file: File, maxW: number, maxH: number): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -152,26 +244,44 @@ export default function PlayitView({
     setQjmBusy(true);
     setQjmError('');
     try {
-      const dataUrl = await resizeImageToPngDataUrl(
-        file,
-        kind === 'logo' ? 640 : 1280,
-        kind === 'logo' ? 240 : 720
-      );
+      const isGif = file.type === 'image/gif' || /\.gif$/i.test(file.name);
+      let payload: {
+        dataUrl: string;
+        animMeta?: { frameWidth: number; frameHeight: number; frameCount: number; delaysMs: number[] } | null;
+        previewGifDataUrl?: string | null;
+      };
+      if (isGif) {
+        payload = await decodeAnimatedGifToSpriteSheet(
+          file,
+          kind === 'logo' ? 384 : 640,
+          kind === 'logo' ? 160 : 360,
+          kind === 'logo' ? 32 : 22
+        );
+      } else {
+        payload = {
+          dataUrl: await resizeImageToPngDataUrl(
+            file,
+            kind === 'logo' ? 640 : 1280,
+            kind === 'logo' ? 240 : 720
+          ),
+        };
+      }
       const res = await apiFetch<{
         status: QuickJoinModStatus;
         logoPreviewUrl?: string | null;
         menuBgPreviewUrl?: string | null;
       }>(`/api/servers/${server.id}/quick-join-mod/asset/${kind}`, {
         method: 'POST',
-        body: JSON.stringify({ dataUrl }),
+        body: JSON.stringify(payload),
       });
       setQjmStatus(res.status);
       setQjmLogoUrl(res.logoPreviewUrl || null);
       setQjmBgUrl(res.menuBgPreviewUrl || null);
+      const framesNote = payload.animMeta ? ` (${payload.animMeta.frameCount} animated frames)` : '';
       onNotify(
         kind === 'logo'
-          ? 'Uploaded custom menu logo. Click Rebuild & bump version to pack it into the mod.'
-          : 'Uploaded custom menu background. Click Rebuild & bump version to pack it into the mod.'
+          ? `Uploaded custom menu logo${framesNote}. Click Rebuild & bump version to pack it into the mod.`
+          : `Uploaded custom menu background${framesNote}. Click Rebuild & bump version to pack it into the mod.`
       );
     } catch (err: any) {
       setQjmError(err.message);
@@ -1042,10 +1152,10 @@ export default function PlayitView({
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7] dark:bg-[#131922] hover:border-emerald-500 cursor-pointer">
                     <Upload className="w-3 h-3" />
-                    {qjmLogoUrl ? 'Replace logo image' : 'Upload logo image'}
+                    {qjmLogoUrl ? 'Replace logo (PNG/GIF)' : 'Upload logo (PNG/GIF)'}
                     <input
                       type="file"
-                      accept="image/png,image/jpeg,image/webp"
+                      accept="image/gif,image/png,image/jpeg,image/webp"
                       className="hidden"
                       onChange={(e) => {
                         const f = e.target.files?.[0];
@@ -1066,10 +1176,10 @@ export default function PlayitView({
 
                   <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7] dark:bg-[#131922] hover:border-emerald-500 cursor-pointer">
                     <Upload className="w-3 h-3" />
-                    {qjmBgUrl ? 'Replace menu bg' : 'Upload menu bg'}
+                    {qjmBgUrl ? 'Replace menu bg (PNG/GIF)' : 'Upload menu bg (PNG/GIF)'}
                     <input
                       type="file"
-                      accept="image/png,image/jpeg,image/webp"
+                      accept="image/gif,image/png,image/jpeg,image/webp"
                       className="hidden"
                       onChange={(e) => {
                         const f = e.target.files?.[0];

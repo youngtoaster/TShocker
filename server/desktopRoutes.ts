@@ -1249,7 +1249,9 @@ export function createDesktopRoutes() {
     const kind = req.params.kind === 'menu-bg' ? 'menu-bg' : req.params.kind === 'logo' ? 'logo' : null;
     if (!kind) return res.status(400).json({ error: 'Invalid asset kind.' });
     const dataUrl = String(req.body?.dataUrl || '');
-    const saved = saveQuickJoinAsset(server, kind, dataUrl);
+    const animMeta = req.body?.animMeta && typeof req.body.animMeta === 'object' ? req.body.animMeta : null;
+    const previewGifDataUrl = typeof req.body?.previewGifDataUrl === 'string' ? req.body.previewGifDataUrl : null;
+    const saved = saveQuickJoinAsset(server, kind, dataUrl, animMeta, previewGifDataUrl);
     if (!saved.ok) return res.status(400).json(saved);
     res.json({
       ok: true,

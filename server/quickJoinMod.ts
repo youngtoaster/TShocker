@@ -72,8 +72,43 @@ function assetsDirPath(serverDir: string): string {
   return path.join(serverDir, 'quick-join-assets');
 }
 
+export interface QuickJoinAnimMeta {
+  frameWidth: number;
+  frameHeight: number;
+  frameCount: number;
+  delaysMs: number[];
+}
+
 export function getQuickJoinAssetPath(serverId: string, kind: 'logo' | 'menu-bg'): string {
   return path.join(assetsDirPath(getServerDir(serverId)), kind === 'logo' ? 'logo.png' : 'menu-bg.png');
+}
+
+function getQuickJoinAnimMetaPath(serverId: string, kind: 'logo' | 'menu-bg'): string {
+  return path.join(assetsDirPath(getServerDir(serverId)), kind === 'logo' ? 'logo-anim.json' : 'menu-bg-anim.json');
+}
+
+function getQuickJoinPreviewGifPath(serverId: string, kind: 'logo' | 'menu-bg'): string {
+  return path.join(assetsDirPath(getServerDir(serverId)), kind === 'logo' ? 'logo-preview.gif' : 'menu-bg-preview.gif');
+}
+
+function readQuickJoinAnimMeta(serverId: string, kind: 'logo' | 'menu-bg'): QuickJoinAnimMeta | null {
+  try {
+    const p = getQuickJoinAnimMetaPath(serverId, kind);
+    if (!fs.existsSync(p)) return null;
+    const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
+    const fc = Number(raw.frameCount || 0);
+    const fw = Number(raw.frameWidth || 0);
+    const fh = Number(raw.frameHeight || 0);
+    if (!Number.isInteger(fc) || fc < 2 || fw <= 0 || fh <= 0 || !Array.isArray(raw.delaysMs)) return null;
+    return {
+      frameWidth: fw,
+      frameHeight: fh,
+      frameCount: fc,
+      delaysMs: raw.delaysMs.map((d: unknown) => Math.max(20, Math.min(5000, Math.round(Number(d) || 100)))),
+    };
+  } catch {
+    return null;
+  }
 }
 
 function fileHash(filePath: string): string {
@@ -85,22 +120,52 @@ function fileHash(filePath: string): string {
   }
 }
 
-export function saveQuickJoinAsset(server: ServerInstance, kind: 'logo' | 'menu-bg', dataUrl: string): { ok: boolean; error?: string } {
+export function saveQuickJoinAsset(
+  server: ServerInstance,
+  kind: 'logo' | 'menu-bg',
+  dataUrl: string,
+  animMeta?: QuickJoinAnimMeta | null,
+  previewGifDataUrl?: string | null
+): { ok: boolean; error?: string } {
   const m = String(dataUrl || '').match(/^data:image\/png;base64,([A-Za-z0-9+/=]+)$/);
   if (!m) {
     return { ok: false, error: 'Image must be a valid PNG data URL.' };
   }
   const buf = Buffer.from(m[1], 'base64');
-  if (buf.length < 24 || buf.length > 3 * 1024 * 1024) {
-    return { ok: false, error: 'Image size must be under 3 MB.' };
+  if (buf.length < 24 || buf.length > 12 * 1024 * 1024) {
+    return { ok: false, error: 'Encoded asset size must be under 12 MB.' };
   }
-  // Check PNG signature
   if (buf[0] !== 0x89 || buf[1] !== 0x50 || buf[2] !== 0x4e || buf[3] !== 0x47) {
     return { ok: false, error: 'Uploaded file is not a valid PNG image.' };
   }
   const serverDir = getServerDir(server.id);
   fs.mkdirSync(assetsDirPath(serverDir), { recursive: true });
   fs.writeFileSync(getQuickJoinAssetPath(server.id, kind), buf);
+
+  const animPath = getQuickJoinAnimMetaPath(server.id, kind);
+  const previewPath = getQuickJoinPreviewGifPath(server.id, kind);
+  if (animMeta && animMeta.frameCount >= 2 && animMeta.frameWidth > 0 && animMeta.frameHeight > 0 && Array.isArray(animMeta.delaysMs)) {
+    const cleanMeta: QuickJoinAnimMeta = {
+      frameWidth: Math.round(animMeta.frameWidth),
+      frameHeight: Math.round(animMeta.frameHeight),
+      frameCount: Math.round(animMeta.frameCount),
+      delaysMs: animMeta.delaysMs.slice(0, animMeta.frameCount).map((d) => Math.max(20, Math.min(5000, Math.round(Number(d) || 100)))),
+    };
+    while (cleanMeta.delaysMs.length < cleanMeta.frameCount) cleanMeta.delaysMs.push(100);
+    fs.writeFileSync(animPath, JSON.stringify(cleanMeta), 'utf8');
+  } else {
+    try { if (fs.existsSync(animPath)) fs.unlinkSync(animPath); } catch {}
+  }
+
+  if (previewGifDataUrl && /^data:image\/gif;base64,[A-Za-z0-9+/=]+$/.test(previewGifDataUrl)) {
+    const gBuf = Buffer.from(previewGifDataUrl.slice('data:image/gif;base64,'.length), 'base64');
+    if (gBuf.length <= 6 * 1024 * 1024) {
+      fs.writeFileSync(previewPath, gBuf);
+    }
+  } else {
+    try { if (fs.existsSync(previewPath)) fs.unlinkSync(previewPath); } catch {}
+  }
+
   const cfg = readQuickJoinConfig(server);
   if (kind === 'logo') cfg.hasLogoImage = true;
   else cfg.hasMenuBgImage = true;
@@ -109,8 +174,13 @@ export function saveQuickJoinAsset(server: ServerInstance, kind: 'logo' | 'menu-
 }
 
 export function removeQuickJoinAsset(server: ServerInstance, kind: 'logo' | 'menu-bg') {
-  const p = getQuickJoinAssetPath(server.id, kind);
-  try { if (fs.existsSync(p)) fs.unlinkSync(p); } catch {}
+  for (const p of [
+    getQuickJoinAssetPath(server.id, kind),
+    getQuickJoinAnimMetaPath(server.id, kind),
+    getQuickJoinPreviewGifPath(server.id, kind),
+  ]) {
+    try { if (fs.existsSync(p)) fs.unlinkSync(p); } catch {}
+  }
   const serverDir = getServerDir(server.id);
   const cfg = readQuickJoinConfig(server);
   if (kind === 'logo') cfg.hasLogoImage = false;
@@ -120,6 +190,10 @@ export function removeQuickJoinAsset(server: ServerInstance, kind: 'logo' | 'men
 
 export function readQuickJoinAssetDataUrl(server: ServerInstance, kind: 'logo' | 'menu-bg'): string | null {
   try {
+    const gifPath = getQuickJoinPreviewGifPath(server.id, kind);
+    if (fs.existsSync(gifPath)) {
+      return `data:image/gif;base64,${fs.readFileSync(gifPath).toString('base64')}`;
+    }
     const p = getQuickJoinAssetPath(server.id, kind);
     if (!fs.existsSync(p)) return null;
     const b64 = fs.readFileSync(p).toString('base64');
@@ -177,8 +251,8 @@ function configHash(serverId: string, cfg: QuickJoinModConfig): string {
     fontStyle: cfg.fontStyle,
     logoText: cfg.logoText,
     menuTint: cfg.menuTint,
-    logoHash: cfg.hasLogoImage ? fileHash(getQuickJoinAssetPath(serverId, 'logo')) : '',
-    bgHash: cfg.hasMenuBgImage ? fileHash(getQuickJoinAssetPath(serverId, 'menu-bg')) : '',
+    logoHash: cfg.hasLogoImage ? fileHash(getQuickJoinAssetPath(serverId, 'logo')) + ':' + fileHash(getQuickJoinAnimMetaPath(serverId, 'logo')) : '',
+    bgHash: cfg.hasMenuBgImage ? fileHash(getQuickJoinAssetPath(serverId, 'menu-bg')) + ':' + fileHash(getQuickJoinAnimMetaPath(serverId, 'menu-bg')) : '',
   });
 }
 
@@ -302,7 +376,13 @@ function hexToRgb(hex: string): [number, number, number] {
   ];
 }
 
-function generateQuickJoinSource(cfg: QuickJoinModConfig, hasLogoFile: boolean, hasBgFile: boolean): { buildTxt: string; sourceCs: string } {
+function generateQuickJoinSource(
+  cfg: QuickJoinModConfig,
+  hasLogoFile: boolean,
+  hasBgFile: boolean,
+  logoAnim: QuickJoinAnimMeta | null,
+  bgAnim: QuickJoinAnimMeta | null
+): { buildTxt: string; sourceCs: string } {
   const safeLabel = (cfg.label || 'JOIN SERVER').replace(/[^\x20-\x7E]/g, '').trim() || 'JOIN SERVER';
   const safeLogoText = (cfg.logoText || '').replace(/[^\x20-\x7E]/g, '').trim().slice(0, 32);
   const safeHost = (cfg.host || '127.0.0.1').trim();
@@ -310,6 +390,8 @@ function generateQuickJoinSource(cfg: QuickJoinModConfig, hasLogoFile: boolean, 
   const safePassword = cfg.includePassword ? cfg.password || '' : '';
   const hasTint = /^#[0-9a-fA-F]{6}$/.test(cfg.menuTint);
   const [tintR, tintG, tintB] = hexToRgb(cfg.menuTint);
+  const logoDelaysLit = logoAnim ? logoAnim.delaysMs.join(', ') : '100';
+  const bgDelaysLit = bgAnim ? bgAnim.delaysMs.join(', ') : '100';
 
   const buildTxt = [
     `displayName = Quick Join: ${safeLabel}`,
@@ -365,6 +447,14 @@ namespace ${MOD_INTERNAL_NAME}
         private const int TintR = ${tintR};
         private const int TintG = ${tintG};
         private const int TintB = ${tintB};
+        private const int LogoFrameCount = ${logoAnim ? logoAnim.frameCount : 1};
+        private const int LogoFrameW = ${logoAnim ? logoAnim.frameWidth : 0};
+        private const int LogoFrameH = ${logoAnim ? logoAnim.frameHeight : 0};
+        private static readonly int[] LogoDelaysMs = new[] { ${logoDelaysLit} };
+        private const int BgFrameCount = ${bgAnim ? bgAnim.frameCount : 1};
+        private const int BgFrameW = ${bgAnim ? bgAnim.frameWidth : 0};
+        private const int BgFrameH = ${bgAnim ? bgAnim.frameHeight : 0};
+        private static readonly int[] BgDelaysMs = new[] { ${bgDelaysLit} };
 
         private static QuickJoinSystem _instance;
 
@@ -382,6 +472,12 @@ namespace ${MOD_INTERNAL_NAME}
         private object _customBgTex;
         private int _bgW;
         private int _bgH;
+        private int _logoFrame;
+        private float _logoTimerMs;
+        private float _logoLastTime = -1f;
+        private int _bgFrame;
+        private float _bgTimerMs;
+        private float _bgLastTime = -1f;
 
         // Corruption Spread + Glitch takeover state
         private int _leakPhase; // 0 = idle, 1 = corruption spreading, 2 = fade out
@@ -411,6 +507,7 @@ namespace ${MOD_INTERNAL_NAME}
         private MethodInfo _sbEnd;
         private MethodInfo _sbDrawRect;
         private MethodInfo _sbDrawCustom;
+        private MethodInfo _sbDrawSrcRect;
         private MethodInfo _fontMeasure;
         private MethodInfo _drawTextShadow;
         private MethodInfo _drawCursor;
@@ -568,6 +665,8 @@ namespace ${MOD_INTERNAL_NAME}
 
                 _sbDrawRect = sbT.GetMethod("Draw", new[] { texT, rectT, colorT });
                 _sbDrawCustom = _sbDrawRect;
+                Type nullableRectT = typeof(Nullable<>).MakeGenericType(rectT);
+                _sbDrawSrcRect = sbT.GetMethod("Draw", new[] { texT, rectT, nullableRectT, colorT });
                 if (gdT != null)
                 {
                     _texFromStream = texT.GetMethod("FromStream", new[] { gdT, typeof(Stream) });
@@ -722,6 +821,40 @@ namespace ${MOD_INTERNAL_NAME}
             catch { }
         }
 
+        private int AdvanceAnimFrame(ref int frame, ref float timerMs, ref float lastTime, int count, int[] delays)
+        {
+            if (count <= 1) return 0;
+            float now = Main.GlobalTimeWrappedHourly;
+            if (lastTime < 0f) { lastTime = now; return frame; }
+            float dt = now - lastTime;
+            if (dt < 0f) dt += 3600f;
+            lastTime = now;
+            if (dt > 0.25f) dt = 0.016f;
+            timerMs += dt * 1000f;
+            int safety = 0;
+            while (safety++ < 8)
+            {
+                int dur = (delays != null && frame < delays.Length && delays[frame] >= 20) ? delays[frame] : 100;
+                if (timerMs < dur) break;
+                timerMs -= dur;
+                frame = (frame + 1) % count;
+            }
+            return frame;
+        }
+
+        private void DrawAnimatedTex(object sb, object tex, object dstRect, int frame, int frameW, int frameH, int frameCount)
+        {
+            if (frameCount > 1 && frameW > 0 && frameH > 0 && _sbDrawSrcRect != null)
+            {
+                object srcRect = _rectCtor.Invoke(new object[] { 0, frame * frameH, frameW, frameH });
+                _sbDrawSrcRect.Invoke(sb, new object[] { tex, dstRect, srcRect, _whiteColor });
+            }
+            else
+            {
+                _sbDrawCustom.Invoke(sb, new object[] { tex, dstRect, _whiteColor });
+            }
+        }
+
         private void HandleAfterDrawBG()
         {
             try
@@ -735,13 +868,16 @@ namespace ${MOD_INTERNAL_NAME}
 
                 if (_customBgTex != null && _bgW > 0 && _bgH > 0)
                 {
-                    float scale = Math.Max((float)sw / _bgW, (float)sh / _bgH);
-                    int dw = (int)Math.Ceiling(_bgW * scale);
-                    int dh = (int)Math.Ceiling(_bgH * scale);
+                    int srcW = BgFrameCount > 1 && BgFrameW > 0 ? BgFrameW : _bgW;
+                    int srcH = BgFrameCount > 1 && BgFrameH > 0 ? BgFrameH : _bgH;
+                    int f = AdvanceAnimFrame(ref _bgFrame, ref _bgTimerMs, ref _bgLastTime, BgFrameCount, BgDelaysMs);
+                    float scale = Math.Max((float)sw / srcW, (float)sh / srcH);
+                    int dw = (int)Math.Ceiling(srcW * scale);
+                    int dh = (int)Math.Ceiling(srcH * scale);
                     int dx = (sw - dw) / 2;
                     int dy = (sh - dh) / 2;
                     object rect = _rectCtor.Invoke(new object[] { dx, dy, dw, dh });
-                    _sbDrawCustom.Invoke(sb, new object[] { _customBgTex, rect, _whiteColor });
+                    DrawAnimatedTex(sb, _customBgTex, rect, f, srcW, srcH, BgFrameCount);
                 }
 
                 if (HasMenuTint)
@@ -867,11 +1003,14 @@ namespace ${MOD_INTERNAL_NAME}
         {
             if (_customLogoTex != null && _logoW > 0 && _logoH > 0)
             {
+                int srcW = LogoFrameCount > 1 && LogoFrameW > 0 ? LogoFrameW : _logoW;
+                int srcH = LogoFrameCount > 1 && LogoFrameH > 0 ? LogoFrameH : _logoH;
+                int f = AdvanceAnimFrame(ref _logoFrame, ref _logoTimerMs, ref _logoLastTime, LogoFrameCount, LogoDelaysMs);
                 float maxW = Math.Min(540f, Main.screenWidth * 0.56f);
                 float maxH = 160f;
-                float scale = Math.Min(maxW / _logoW, maxH / _logoH);
-                int dw = (int)(_logoW * scale);
-                int dh = (int)(_logoH * scale);
+                float scale = Math.Min(maxW / srcW, maxH / srcH);
+                int dw = (int)(srcW * scale);
+                int dh = (int)(srcH * scale);
                 int dx = (Main.screenWidth - dw) / 2;
                 int dy = 28;
                 // Soft backdrop so custom logo stands out cleanly over vanilla logo/sky
@@ -879,7 +1018,7 @@ namespace ${MOD_INTERNAL_NAME}
                 FillRect(sb, dx - 18, dy - 10, dw + 36, 2, ColorMul(_corruptPurple, 0.7f));
                 FillRect(sb, dx - 18, dy + dh + 8, dw + 36, 2, ColorMul(_emeraldColor, 0.7f));
                 object rect = _rectCtor.Invoke(new object[] { dx, dy, dw, dh });
-                _sbDrawCustom.Invoke(sb, new object[] { _customLogoTex, rect, _whiteColor });
+                DrawAnimatedTex(sb, _customLogoTex, rect, f, srcW, srcH, LogoFrameCount);
             }
             else if (!string.IsNullOrEmpty(LogoText))
             {
@@ -1433,7 +1572,13 @@ export async function saveAndBuildQuickJoinMod(
     if (hasLogoFile) fs.copyFileSync(logoPath, path.join(modSrc, 'custom-logo.bin'));
     if (hasBgFile) fs.copyFileSync(bgPath, path.join(modSrc, 'custom-menu-bg.bin'));
 
-    const { buildTxt, sourceCs } = generateQuickJoinSource(next, hasLogoFile, hasBgFile);
+    const { buildTxt, sourceCs } = generateQuickJoinSource(
+      next,
+      hasLogoFile,
+      hasBgFile,
+      hasLogoFile ? readQuickJoinAnimMeta(server.id, 'logo') : null,
+      hasBgFile ? readQuickJoinAnimMeta(server.id, 'menu-bg') : null
+    );
     fs.writeFileSync(path.join(modSrc, 'build.txt'), buildTxt, 'ascii');
     fs.writeFileSync(path.join(modSrc, `${MOD_INTERNAL_NAME}.cs`), sourceCs, 'ascii');
 
