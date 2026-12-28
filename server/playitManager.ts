@@ -293,6 +293,7 @@ class PlayitManager extends EventEmitter {
     const cleanName = agentName.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'TShocker';
     const gen = spawnSync(this.cliExe, ['claim', 'generate'], {
       windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
       encoding: 'utf8',
       timeout: 15000,
     });
@@ -306,6 +307,7 @@ class PlayitManager extends EventEmitter {
 
     const urlRes = spawnSync(this.cliExe, ['claim', 'url', code, '--name', cleanName], {
       windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
       encoding: 'utf8',
       timeout: 15000,
     });

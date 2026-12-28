@@ -86,7 +86,7 @@ export function detectLocalSteamTerrariaVersion(): {
         const out = execFileSync(
           'powershell.exe',
           ['-NoProfile', '-Command', `(Get-Item '${clientExe.replace(/'/g, "''")}').VersionInfo.ProductVersion`],
-          { windowsHide: true, timeout: 4000, encoding: 'utf8' }
+          { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 4000, encoding: 'utf8' }
         ).trim();
         if (/^\d+\.\d+\.\d+/.test(out)) version = out;
       } catch {}

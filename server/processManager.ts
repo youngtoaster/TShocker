@@ -328,9 +328,11 @@ class ProcessManager extends EventEmitter {
       env.DOTNET_ROOT = dotnetRoot;
       env.PATH = `${dotnetRoot}${path.delimiter}${env.PATH || ''}`;
     }
+    env.DOTNET_NOLOGO = '1';
+    env.DOTNET_CLI_TELEMETRY_OPTOUT = '1';
 
     if (engine === 'tmodloader') {
-      this.ensureWorldgenPacketGuard(serverDir, spec);
+      this.ensureWorldgenPacketGuard(serverDir, spec, env, server);
     }
 
     const sourceLabel = engine === 'tshock' ? 'TShock' : engine === 'vanilla' ? 'Terraria' : 'tModLoader';
@@ -764,7 +766,12 @@ class ProcessManager extends EventEmitter {
    * is enabled so oversized TileSquare (id 20) broadcasts don't exceed Terraria's 65KB limit during worldgen.
    * Clients do NOT need to install this mod.
    */
-  private ensureWorldgenPacketGuard(serverDir: string, spec: { cmd: string; args: string[]; cwd: string }) {
+  private ensureWorldgenPacketGuard(
+    serverDir: string,
+    spec: { cmd: string; args: string[]; cwd: string },
+    env: NodeJS.ProcessEnv,
+    server: ServerInstance
+  ) {
     try {
       const modsDir = path.join(serverDir, 'Mods');
       const enabledPath = path.join(modsDir, 'enabled.json');
@@ -1094,13 +1101,20 @@ namespace WorldgenPacketGuard
         );
         const tmlDll = spec.args[0];
         if (tmlDll && fs.existsSync(tmlDll)) {
+          server.addLog('info', 'Runtime', 'Building headless WorldgenPacketGuard helper mod...');
           const res = spawnSync(spec.cmd, [tmlDll, '-build', modSrc, '-tmlsavedirectory', serverDir], {
             cwd: spec.cwd,
+            env,
+            stdio: ['ignore', 'pipe', 'pipe'],
             windowsHide: true,
             timeout: 45000,
           });
           if (res.status === 0 && fs.existsSync(guardTmod)) {
             fs.writeFileSync(guardVerFile, GUARD_VERSION, 'utf8');
+            server.addLog('info', 'Runtime', 'WorldgenPacketGuard ready.');
+          } else {
+            const errText = `${res.stderr || ''}\n${res.stdout || ''}`.trim().split(/\r?\n/).slice(-3).join(' | ');
+            if (errText) server.addLog('warn', 'Runtime', `WorldgenPacketGuard build: ${errText}`);
           }
         }
         try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch {}
