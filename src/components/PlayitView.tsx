@@ -14,6 +14,8 @@ import {
   FolderOpen,
   ShieldCheck,
   AlertCircle,
+  AlertTriangle,
+  ArrowRight,
 } from 'lucide-react';
 import type { JobState, PlayitStatus, ServerDetail } from '../types';
 import { apiFetch, copyToClipboard, openExternalUrl } from '../lib/api';
@@ -23,7 +25,15 @@ interface PlayitViewProps {
   playit: PlayitStatus | null;
   jobs: JobState[];
   onRefreshPlayit: () => Promise<void>;
+  onRefreshServer: () => Promise<void>;
   onNotify: (msg: string, type?: 'success' | 'error') => void;
+}
+
+function parseTunnelPort(localTarget: string): number | null {
+  const m = String(localTarget || '').match(/:(\d{1,5})\s*$/);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : null;
 }
 
 export default function PlayitView({
@@ -31,9 +41,11 @@ export default function PlayitView({
   playit,
   jobs,
   onRefreshPlayit,
+  onRefreshServer,
   onNotify,
 }: PlayitViewProps) {
   const [busy, setBusy] = useState(false);
+  const [portBusy, setPortBusy] = useState(false);
   const [agentName, setAgentName] = useState(playit?.config.agentName || 'TShocker');
   const [showManualKey, setShowManualKey] = useState(false);
   const [manualKey, setManualKey] = useState('');
@@ -41,6 +53,37 @@ export default function PlayitView({
 
   const installJob = jobs.find((j) => j.kind === 'playit-install' && j.status === 'running');
   const isRunning = playit?.runtimeStatus === 'running' || playit?.runtimeStatus === 'starting';
+
+  const tunnelsWithPorts = (playit?.tunnels || []).map((t) => ({
+    ...t,
+    localPort: parseTunnelPort(t.localTarget),
+  }));
+  const primaryTunnel = tunnelsWithPorts.find((t) => t.localPort !== null) || null;
+  const matchingTunnel = tunnelsWithPorts.find((t) => t.localPort === server.port) || null;
+  const mismatchedTunnel =
+    !matchingTunnel && primaryTunnel && primaryTunnel.localPort !== null && primaryTunnel.localPort !== server.port
+      ? primaryTunnel
+      : null;
+
+  const handleAlignPort = async (targetPort: number) => {
+    setPortBusy(true);
+    try {
+      await apiFetch(`/api/servers/${server.id}/install`, {
+        method: 'PUT',
+        body: JSON.stringify({ port: targetPort }),
+      });
+      await onRefreshServer();
+      onNotify(
+        server.runtimeStatus === 'running'
+          ? `Changed ${server.name} to port ${targetPort}. Restart the server to apply.`
+          : `Changed ${server.name} to port ${targetPort} to match your playit.gg tunnel.`
+      );
+    } catch (err: any) {
+      onNotify(err.message, 'error');
+    } finally {
+      setPortBusy(false);
+    }
+  };
 
   const copy = async (text: string, key: string) => {
     await copyToClipboard(text);
@@ -396,6 +439,58 @@ export default function PlayitView({
               {playit.lastError && (
                 <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-200">
                   {playit.lastError}
+                </div>
+              )}
+
+              {/* Port Mismatch Auto-Fix Banner */}
+              {mismatchedTunnel && mismatchedTunnel.localPort !== null && (
+                <div className="rounded-lg border border-amber-500/45 bg-amber-500/10 p-4 space-y-3">
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <div className="space-y-1 min-w-0">
+                      <p className="text-xs font-semibold text-amber-900 dark:text-amber-200">
+                        Port mismatch — players will time out
+                      </p>
+                      <p className="text-xs text-amber-900/80 dark:text-amber-100/80 leading-relaxed">
+                        Your tunnel <code className="font-mono font-medium">{mismatchedTunnel.address}</code> forwards to{' '}
+                        <code className="font-mono font-medium tabular-nums">127.0.0.1:{mismatchedTunnel.localPort}</code>, but{' '}
+                        <span className="font-medium">{server.name}</span> is configured on port{' '}
+                        <code className="font-mono font-medium tabular-nums">{server.port}</code>. Want to switch{' '}
+                        <span className="font-medium">{server.name}</span> to port{' '}
+                        <code className="font-mono font-medium tabular-nums">{mismatchedTunnel.localPort}</code> so it matches?
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 pl-6">
+                    <button
+                      onClick={() => handleAlignPort(mismatchedTunnel.localPort!)}
+                      disabled={portBusy}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-amber-600 hover:bg-amber-500 text-white cursor-pointer disabled:opacity-50"
+                    >
+                      {portBusy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      )}
+                      Change {server.name} to port {mismatchedTunnel.localPort}
+                    </button>
+                    <button
+                      onClick={() => openExternalUrl('https://playit.gg/account/tunnels')}
+                      className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium rounded-lg border border-amber-500/40 text-amber-900 dark:text-amber-200 hover:bg-amber-500/15 cursor-pointer"
+                    >
+                      Update tunnel to {server.port} on playit.gg <ExternalLink className="w-3 h-3" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {matchingTunnel && server.runtimeStatus !== 'running' && (
+                <div className="rounded-lg border border-slate-500/30 bg-slate-500/10 px-3.5 py-2.5 text-xs text-[#151b17] dark:text-slate-200 flex items-center gap-2">
+                  <AlertCircle className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                  <span>
+                    Port <code className="font-mono tabular-nums">{server.port}</code> matches your tunnel — start{' '}
+                    <span className="font-medium">{server.name}</span> so players can connect.
+                  </span>
                 </div>
               )}
 
