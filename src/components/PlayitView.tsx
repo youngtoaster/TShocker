@@ -153,6 +153,138 @@ async function decodeAnimatedGifToSpriteSheet(
   }
 }
 
+async function decodeVideoToSpriteSheet(
+  file: File,
+  maxW: number,
+  maxH: number,
+  maxFrames: number
+): Promise<{
+  dataUrl: string;
+  animMeta: { frameWidth: number; frameHeight: number; frameCount: number; cols: number; rows: number; delaysMs: number[] };
+  previewVideoDataUrl: string | null;
+  previewPosterDataUrl: string | null;
+  sampledSeconds: number;
+}> {
+  const objectUrl = URL.createObjectURL(file);
+  const video = document.createElement('video');
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = 'auto';
+  video.src = objectUrl;
+
+  const waitEvent = (ev: string, timeoutMs = 10000) =>
+    new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        cleanup();
+        reject(new Error(`Timed out waiting for video ${ev}.`));
+      }, timeoutMs);
+      const onOk = () => { cleanup(); resolve(); };
+      const onErr = () => { cleanup(); reject(new Error('Could not decode this video format. Try MP4 (H.264) or WebM.')); };
+      const cleanup = () => {
+        window.clearTimeout(timer);
+        video.removeEventListener(ev, onOk);
+        video.removeEventListener('error', onErr);
+      };
+      video.addEventListener(ev, onOk, { once: true });
+      video.addEventListener('error', onErr, { once: true });
+    });
+
+  try {
+    if (video.readyState < 1) await waitEvent('loadedmetadata');
+    if (video.readyState < 2) await waitEvent('loadeddata');
+
+    const srcW = video.videoWidth || 1280;
+    const srcH = video.videoHeight || 720;
+    const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 4;
+    const clipLen = Math.max(0.4, Math.min(duration, 6));
+
+    const scale = Math.min(1, maxW / srcW, maxH / srcH);
+    const frameW = Math.max(1, Math.round(srcW * scale));
+    const frameH = Math.max(1, Math.round(srcH * scale));
+
+    const maxAtlasDim = 2048;
+    const maxCols = Math.max(1, Math.floor(maxAtlasDim / frameW));
+    const maxRows = Math.max(1, Math.floor(maxAtlasDim / frameH));
+    const frameCount = Math.max(2, Math.min(maxFrames, maxCols * maxRows));
+    const cols = Math.min(maxCols, Math.max(1, Math.ceil(Math.sqrt(frameCount * (frameH / frameW)))));
+    const rows = Math.max(1, Math.ceil(frameCount / cols));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = frameW * cols;
+    canvas.height = frameH * rows;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas unavailable.');
+
+    const perFrameDelay = Math.max(40, Math.min(500, Math.round((clipLen * 1000) / frameCount)));
+    const delaysMs: number[] = [];
+    let previewPosterDataUrl: string | null = null;
+
+    for (let i = 0; i < frameCount; i++) {
+      const targetTime = Math.min(Math.max(0, duration - 0.05), (i / frameCount) * clipLen);
+      if (Math.abs(video.currentTime - targetTime) > 0.01 || i > 0) {
+        const seekPromise = waitEvent('seeked', 8000);
+        video.currentTime = targetTime;
+        await seekPromise;
+      }
+      const gx = (i % cols) * frameW;
+      const gy = Math.floor(i / cols) * frameH;
+      ctx.drawImage(video, gx, gy, frameW, frameH);
+      if (i === 0) {
+        const pCanvas = document.createElement('canvas');
+        pCanvas.width = Math.min(640, srcW);
+        pCanvas.height = Math.round(pCanvas.width * (srcH / srcW));
+        const pCtx = pCanvas.getContext('2d');
+        if (pCtx) {
+          pCtx.drawImage(video, 0, 0, pCanvas.width, pCanvas.height);
+          previewPosterDataUrl = pCanvas.toDataURL('image/jpeg', 0.85);
+        }
+      }
+      delaysMs.push(perFrameDelay);
+    }
+
+    let dataUrl = canvas.toDataURL('image/png');
+    if (dataUrl.length > 9 * 1024 * 1024) {
+      dataUrl = canvas.toDataURL('image/jpeg', 0.84);
+    }
+
+    // Keep original MP4/WebM for smooth looping preview inside TShocker when <= 6 MB
+    let previewVideoDataUrl: string | null = null;
+    const normMime =
+      file.type === 'video/webm' || /\.webm$/i.test(file.name)
+        ? 'video/webm'
+        : file.type === 'video/mp4' || /\.mp4$|\.m4v$/i.test(file.name)
+        ? 'video/mp4'
+        : null;
+    if (normMime && file.size <= 6 * 1024 * 1024) {
+      previewVideoDataUrl = await new Promise<string | null>((resolve) => {
+        const fr = new FileReader();
+        fr.onload = () => {
+          const raw = String(fr.result || '');
+          const b64Idx = raw.indexOf('base64,');
+          resolve(b64Idx >= 0 ? `data:${normMime};base64,${raw.slice(b64Idx + 7)}` : null);
+        };
+        fr.onerror = () => resolve(null);
+        fr.readAsDataURL(file);
+      });
+    }
+
+    return {
+      dataUrl,
+      animMeta: { frameWidth: frameW, frameHeight: frameH, frameCount, cols, rows, delaysMs },
+      previewVideoDataUrl,
+      previewPosterDataUrl,
+      sampledSeconds: clipLen,
+    };
+  } finally {
+    try {
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
+    } catch {}
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 async function resizeImageToPngDataUrl(file: File, maxW: number, maxH: number): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -263,13 +395,29 @@ export default function PlayitView({
     setQjmBusy(true);
     setQjmError('');
     try {
+      const isVideo =
+        kind === 'menu-bg' &&
+        (file.type.startsWith('video/') || /\.(mp4|webm|mov|m4v|ogv)$/i.test(file.name));
       const isGif = file.type === 'image/gif' || /\.gif$/i.test(file.name);
       let payload: {
         dataUrl: string;
         animMeta?: { frameWidth: number; frameHeight: number; frameCount: number; cols: number; rows: number; delaysMs: number[] } | null;
         previewGifDataUrl?: string | null;
+        previewVideoDataUrl?: string | null;
+        previewPosterDataUrl?: string | null;
       };
-      if (isGif) {
+      let videoNote = '';
+      if (isVideo) {
+        onNotify('Sampling video frames into a smooth GPU-friendly background atlas...');
+        const decoded = await decodeVideoToSpriteSheet(file, 320, 180, 28);
+        payload = {
+          dataUrl: decoded.dataUrl,
+          animMeta: decoded.animMeta,
+          previewVideoDataUrl: decoded.previewVideoDataUrl,
+          previewPosterDataUrl: decoded.previewPosterDataUrl,
+        };
+        videoNote = ` (${decoded.animMeta.frameCount} frames from ${decoded.sampledSeconds.toFixed(1)}s video)`;
+      } else if (isGif) {
         payload = await decodeAnimatedGifToSpriteSheet(
           file,
           kind === 'logo' ? 512 : 426,
@@ -296,7 +444,7 @@ export default function PlayitView({
       setQjmStatus(res.status);
       setQjmLogoUrl(res.logoPreviewUrl || null);
       setQjmBgUrl(res.menuBgPreviewUrl || null);
-      const framesNote = payload.animMeta ? ` (${payload.animMeta.frameCount} animated frames)` : '';
+      const framesNote = videoNote || (payload.animMeta ? ` (${payload.animMeta.frameCount} animated frames)` : '');
       onNotify(
         kind === 'logo'
           ? `Uploaded custom menu logo${framesNote}. Click Rebuild & bump version to pack it into the mod.`
@@ -1195,10 +1343,10 @@ export default function PlayitView({
 
                   <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7] dark:bg-[#131922] hover:border-emerald-500 cursor-pointer">
                     <Upload className="w-3 h-3" />
-                    {qjmBgUrl ? 'Replace menu bg (PNG/GIF)' : 'Upload menu bg (PNG/GIF)'}
+                    {qjmBgUrl ? 'Replace menu bg (PNG/GIF/Video)' : 'Upload menu bg (PNG/GIF/Video)'}
                     <input
                       type="file"
-                      accept="image/gif,image/png,image/jpeg,image/webp"
+                      accept="image/gif,image/png,image/jpeg,image/webp,video/mp4,video/webm,video/quicktime,video/ogg,.mp4,.webm,.mov,.m4v,.ogv"
                       className="hidden"
                       onChange={(e) => {
                         const f = e.target.files?.[0];
@@ -1295,12 +1443,23 @@ export default function PlayitView({
                 }}
               >
                 {qjmBgUrl && (
-                  <img
-                    src={qjmBgUrl}
-                    alt=""
-                    decoding="async"
-                    className="absolute inset-0 w-full h-full object-cover pointer-events-none"
-                  />
+                  qjmBgUrl.startsWith('data:video/') ? (
+                    <video
+                      src={qjmBgUrl}
+                      autoPlay
+                      loop
+                      muted
+                      playsInline
+                      className="absolute inset-0 w-full h-full object-cover pointer-events-none"
+                    />
+                  ) : (
+                    <img
+                      src={qjmBgUrl}
+                      alt=""
+                      decoding="async"
+                      className="absolute inset-0 w-full h-full object-cover pointer-events-none"
+                    />
+                  )
                 )}
                 {qjmMenuTint && (
                   <div

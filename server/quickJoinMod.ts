@@ -93,6 +93,28 @@ function getQuickJoinPreviewGifPath(serverId: string, kind: 'logo' | 'menu-bg'):
   return path.join(assetsDirPath(getServerDir(serverId)), kind === 'logo' ? 'logo-preview.gif' : 'menu-bg-preview.gif');
 }
 
+function getQuickJoinPreviewVideoPath(serverId: string, kind: 'logo' | 'menu-bg', ext: 'mp4' | 'webm'): string {
+  return path.join(
+    assetsDirPath(getServerDir(serverId)),
+    kind === 'logo' ? `logo-preview.${ext}` : `menu-bg-preview.${ext}`
+  );
+}
+
+function getQuickJoinPreviewPosterPath(serverId: string, kind: 'logo' | 'menu-bg'): string {
+  return path.join(assetsDirPath(getServerDir(serverId)), kind === 'logo' ? 'logo-poster.jpg' : 'menu-bg-poster.jpg');
+}
+
+function clearPreviewFiles(serverId: string, kind: 'logo' | 'menu-bg') {
+  for (const p of [
+    getQuickJoinPreviewGifPath(serverId, kind),
+    getQuickJoinPreviewVideoPath(serverId, kind, 'mp4'),
+    getQuickJoinPreviewVideoPath(serverId, kind, 'webm'),
+    getQuickJoinPreviewPosterPath(serverId, kind),
+  ]) {
+    try { if (fs.existsSync(p)) fs.unlinkSync(p); } catch {}
+  }
+}
+
 function readQuickJoinAnimMeta(serverId: string, kind: 'logo' | 'menu-bg'): QuickJoinAnimMeta | null {
   try {
     const p = getQuickJoinAnimMetaPath(serverId, kind);
@@ -131,18 +153,23 @@ export function saveQuickJoinAsset(
   kind: 'logo' | 'menu-bg',
   dataUrl: string,
   animMeta?: QuickJoinAnimMeta | null,
-  previewGifDataUrl?: string | null
+  previewGifDataUrl?: string | null,
+  previewVideoDataUrl?: string | null,
+  previewPosterDataUrl?: string | null
 ): { ok: boolean; error?: string } {
-  const m = String(dataUrl || '').match(/^data:image\/png;base64,([A-Za-z0-9+/=]+)$/);
+  const m = String(dataUrl || '').match(/^data:image\/(png|jpeg);base64,([A-Za-z0-9+/=]+)$/);
   if (!m) {
-    return { ok: false, error: 'Image must be a valid PNG data URL.' };
+    return { ok: false, error: 'Image must be a valid PNG or JPEG data URL.' };
   }
-  const buf = Buffer.from(m[1], 'base64');
+  const mime = m[1];
+  const buf = Buffer.from(m[2], 'base64');
   if (buf.length < 24 || buf.length > 12 * 1024 * 1024) {
     return { ok: false, error: 'Encoded asset size must be under 12 MB.' };
   }
-  if (buf[0] !== 0x89 || buf[1] !== 0x50 || buf[2] !== 0x4e || buf[3] !== 0x47) {
-    return { ok: false, error: 'Uploaded file is not a valid PNG image.' };
+  const isPng = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+  const isJpeg = buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  if ((mime === 'png' && !isPng) || (mime === 'jpeg' && !isJpeg)) {
+    return { ok: false, error: 'Uploaded file is not a valid image.' };
   }
   const serverDir = getServerDir(server.id);
   fs.mkdirSync(assetsDirPath(serverDir), { recursive: true });
@@ -168,13 +195,29 @@ export function saveQuickJoinAsset(
     try { if (fs.existsSync(animPath)) fs.unlinkSync(animPath); } catch {}
   }
 
+  clearPreviewFiles(server.id, kind);
   if (previewGifDataUrl && /^data:image\/gif;base64,[A-Za-z0-9+/=]+$/.test(previewGifDataUrl)) {
     const gBuf = Buffer.from(previewGifDataUrl.slice('data:image/gif;base64,'.length), 'base64');
     if (gBuf.length <= 6 * 1024 * 1024) {
       fs.writeFileSync(previewPath, gBuf);
     }
-  } else {
-    try { if (fs.existsSync(previewPath)) fs.unlinkSync(previewPath); } catch {}
+  } else if (previewVideoDataUrl) {
+    const vm = String(previewVideoDataUrl).match(/^data:video\/(mp4|webm);base64,([A-Za-z0-9+/=]+)$/);
+    if (vm) {
+      const ext = vm[1] === 'webm' ? 'webm' : 'mp4';
+      const vBuf = Buffer.from(vm[2], 'base64');
+      if (vBuf.length <= 6 * 1024 * 1024) {
+        fs.writeFileSync(getQuickJoinPreviewVideoPath(server.id, kind, ext), vBuf);
+      }
+    }
+  } else if (previewPosterDataUrl) {
+    const pm = String(previewPosterDataUrl).match(/^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/);
+    if (pm) {
+      const pBuf = Buffer.from(pm[1], 'base64');
+      if (pBuf.length > 24 && pBuf.length <= 1024 * 1024) {
+        fs.writeFileSync(getQuickJoinPreviewPosterPath(server.id, kind), pBuf);
+      }
+    }
   }
 
   const cfg = readQuickJoinConfig(server);
@@ -188,10 +231,10 @@ export function removeQuickJoinAsset(server: ServerInstance, kind: 'logo' | 'men
   for (const p of [
     getQuickJoinAssetPath(server.id, kind),
     getQuickJoinAnimMetaPath(server.id, kind),
-    getQuickJoinPreviewGifPath(server.id, kind),
   ]) {
     try { if (fs.existsSync(p)) fs.unlinkSync(p); } catch {}
   }
+  clearPreviewFiles(server.id, kind);
   const serverDir = getServerDir(server.id);
   const cfg = readQuickJoinConfig(server);
   if (kind === 'logo') cfg.hasLogoImage = false;
@@ -201,14 +244,27 @@ export function removeQuickJoinAsset(server: ServerInstance, kind: 'logo' | 'men
 
 export function readQuickJoinAssetDataUrl(server: ServerInstance, kind: 'logo' | 'menu-bg'): string | null {
   try {
+    const mp4Path = getQuickJoinPreviewVideoPath(server.id, kind, 'mp4');
+    if (fs.existsSync(mp4Path)) {
+      return `data:video/mp4;base64,${fs.readFileSync(mp4Path).toString('base64')}`;
+    }
+    const webmPath = getQuickJoinPreviewVideoPath(server.id, kind, 'webm');
+    if (fs.existsSync(webmPath)) {
+      return `data:video/webm;base64,${fs.readFileSync(webmPath).toString('base64')}`;
+    }
     const gifPath = getQuickJoinPreviewGifPath(server.id, kind);
     if (fs.existsSync(gifPath)) {
       return `data:image/gif;base64,${fs.readFileSync(gifPath).toString('base64')}`;
     }
+    const posterPath = getQuickJoinPreviewPosterPath(server.id, kind);
+    if (fs.existsSync(posterPath)) {
+      return `data:image/jpeg;base64,${fs.readFileSync(posterPath).toString('base64')}`;
+    }
     const p = getQuickJoinAssetPath(server.id, kind);
     if (!fs.existsSync(p)) return null;
-    const b64 = fs.readFileSync(p).toString('base64');
-    return `data:image/png;base64,${b64}`;
+    const buf = fs.readFileSync(p);
+    const isJpeg = buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+    return `data:image/${isJpeg ? 'jpeg' : 'png'};base64,${buf.toString('base64')}`;
   } catch {
     return null;
   }

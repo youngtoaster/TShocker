@@ -1272,7 +1272,9 @@ export function createDesktopRoutes() {
     const dataUrl = String(req.body?.dataUrl || '');
     const animMeta = req.body?.animMeta && typeof req.body.animMeta === 'object' ? req.body.animMeta : null;
     const previewGifDataUrl = typeof req.body?.previewGifDataUrl === 'string' ? req.body.previewGifDataUrl : null;
-    const saved = saveQuickJoinAsset(server, kind, dataUrl, animMeta, previewGifDataUrl);
+    const previewVideoDataUrl = typeof req.body?.previewVideoDataUrl === 'string' ? req.body.previewVideoDataUrl : null;
+    const previewPosterDataUrl = typeof req.body?.previewPosterDataUrl === 'string' ? req.body.previewPosterDataUrl : null;
+    const saved = saveQuickJoinAsset(server, kind, dataUrl, animMeta, previewGifDataUrl, previewVideoDataUrl, previewPosterDataUrl);
     if (!saved.ok) return res.status(400).json(saved);
     res.json({
       ok: true,
