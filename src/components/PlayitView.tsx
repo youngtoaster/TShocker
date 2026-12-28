@@ -49,7 +49,7 @@ async function decodeAnimatedGifToSpriteSheet(
   maxFrames: number
 ): Promise<{
   dataUrl: string;
-  animMeta: { frameWidth: number; frameHeight: number; frameCount: number; delaysMs: number[] } | null;
+  animMeta: { frameWidth: number; frameHeight: number; frameCount: number; cols: number; rows: number; delaysMs: number[] } | null;
   previewGifDataUrl: string | null;
 }> {
   const ImageDecoderCtor = (window as any).ImageDecoder;
@@ -98,9 +98,24 @@ async function decodeAnimatedGifToSpriteSheet(
     const frameW = Math.max(1, Math.round(srcW * scale));
     const frameH = Math.max(1, Math.round(srcH * scale));
 
+    // Pack frames into a GPU-friendly 2D grid atlas capped at 2048x2048 for smooth 60fps rendering!
+    const maxAtlasDim = 2048;
+    const maxCols = Math.max(1, Math.floor(maxAtlasDim / frameW));
+    const maxRows = Math.max(1, Math.floor(maxAtlasDim / frameH));
+    const maxFitFrames = Math.max(1, maxCols * maxRows);
+    const targetIndices =
+      indices.length <= maxFitFrames
+        ? indices
+        : Array.from({ length: maxFitFrames }, (_, i) =>
+            indices[Math.min(indices.length - 1, Math.floor((i * indices.length) / maxFitFrames))]
+          );
+
+    const cols = Math.min(maxCols, Math.max(1, Math.ceil(Math.sqrt(targetIndices.length * (frameH / frameW)))));
+    const rows = Math.max(1, Math.ceil(targetIndices.length / cols));
+
     const canvas = document.createElement('canvas');
-    canvas.width = frameW;
-    canvas.height = frameH * indices.length;
+    canvas.width = frameW * cols;
+    canvas.height = frameH * rows;
     const ctx = canvas.getContext('2d');
     if (!ctx) {
       firstDecoded.image.close();
@@ -108,13 +123,15 @@ async function decodeAnimatedGifToSpriteSheet(
     }
 
     const delaysMs: number[] = [];
-    const durationScale = totalFrames / indices.length;
-    for (let i = 0; i < indices.length; i++) {
-      const decoded = i === 0 ? firstDecoded : await decoder.decode({ frameIndex: indices[i], completeFramesOnly: true });
+    const durationScale = totalFrames / targetIndices.length;
+    for (let i = 0; i < targetIndices.length; i++) {
+      const decoded = i === 0 ? firstDecoded : await decoder.decode({ frameIndex: targetIndices[i], completeFramesOnly: true });
       const img = decoded.image;
-      ctx.drawImage(img, 0, i * frameH, frameW, frameH);
+      const gx = (i % cols) * frameW;
+      const gy = Math.floor(i / cols) * frameH;
+      ctx.drawImage(img, gx, gy, frameW, frameH);
       const rawUs = Number(img.duration || 100_000); // microseconds
-      const ms = Math.max(25, Math.min(2000, Math.round((rawUs / 1000) * durationScale)));
+      const ms = Math.max(30, Math.min(2000, Math.round((rawUs / 1000) * durationScale)));
       delaysMs.push(ms);
       img.close();
     }
@@ -124,7 +141,9 @@ async function decodeAnimatedGifToSpriteSheet(
       animMeta: {
         frameWidth: frameW,
         frameHeight: frameH,
-        frameCount: indices.length,
+        frameCount: targetIndices.length,
+        cols,
+        rows,
         delaysMs,
       },
       previewGifDataUrl,
@@ -247,15 +266,15 @@ export default function PlayitView({
       const isGif = file.type === 'image/gif' || /\.gif$/i.test(file.name);
       let payload: {
         dataUrl: string;
-        animMeta?: { frameWidth: number; frameHeight: number; frameCount: number; delaysMs: number[] } | null;
+        animMeta?: { frameWidth: number; frameHeight: number; frameCount: number; cols: number; rows: number; delaysMs: number[] } | null;
         previewGifDataUrl?: string | null;
       };
       if (isGif) {
         payload = await decodeAnimatedGifToSpriteSheet(
           file,
-          kind === 'logo' ? 640 : 640,
-          kind === 'logo' ? 260 : 360,
-          kind === 'logo' ? 32 : 22
+          kind === 'logo' ? 512 : 426,
+          kind === 'logo' ? 208 : 240,
+          kind === 'logo' ? 24 : 16
         );
       } else {
         payload = {
@@ -1272,11 +1291,17 @@ export default function PlayitView({
               <div
                 className="relative w-full aspect-video rounded-lg overflow-hidden border border-white/15 select-none"
                 style={{
-                  background: qjmBgUrl
-                    ? `center / cover no-repeat url(${qjmBgUrl})`
-                    : 'linear-gradient(180deg, #1b1734 0%, #4b2b4a 52%, #1d2629 100%)',
+                  background: 'linear-gradient(180deg, #1b1734 0%, #4b2b4a 52%, #1d2629 100%)',
                 }}
               >
+                {qjmBgUrl && (
+                  <img
+                    src={qjmBgUrl}
+                    alt=""
+                    decoding="async"
+                    className="absolute inset-0 w-full h-full object-cover pointer-events-none"
+                  />
+                )}
                 {qjmMenuTint && (
                   <div
                     className="absolute inset-0 pointer-events-none"

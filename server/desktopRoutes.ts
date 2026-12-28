@@ -315,8 +315,18 @@ export function createDesktopRoutes() {
         if (Array.isArray(parsed)) enabledMods = parsed.map(String);
       }
     } catch {}
+    const enabledLower = new Set(enabledMods.map((n) => n.toLowerCase()));
+    const modpacks = readInstalledModpacks(server.id).map((pack) => {
+      const packNames = pack.installedModFiles.map((f) => f.replace(/\.tmod$/i, ''));
+      const enabledInPack = packNames.filter((n) => enabledLower.has(n.toLowerCase())).length;
+      return {
+        ...pack,
+        enabledCount: enabledInPack,
+        active: Boolean(pack.active || (packNames.length > 0 && enabledInPack === packNames.length)),
+      };
+    });
     res.json({
-      modpacks: readInstalledModpacks(server.id),
+      modpacks,
       localTmods,
       enabledMods,
       modsDir,

@@ -46,6 +46,7 @@ export default function ModpacksView({ server, jobs, onRefresh, onNotify }: Modp
   const [localTmods, setLocalTmods] = useState<string[]>([]);
   const [enabledMods, setEnabledMods] = useState<string[]>([]);
   const [localSearch, setLocalSearch] = useState('');
+  const [localPackFilter, setLocalPackFilter] = useState<string>('all');
   const [savingEnabled, setSavingEnabled] = useState(false);
   const [modsDir, setModsDir] = useState('');
   const [steamWorkshopDirs, setSteamWorkshopDirs] = useState<string[]>([]);
@@ -190,11 +191,12 @@ export default function ModpacksView({ server, jobs, onRefresh, onNotify }: Modp
 
   const handleActivate = async (packId: string) => {
     try {
-      const res = await apiFetch<{ modpacks: InstalledModpackRecord[] }>(
+      const res = await apiFetch<{ modpacks: InstalledModpackRecord[]; enabledMods?: string[] }>(
         `/api/servers/${server.id}/modpacks/${packId}/activate`,
         { method: 'POST' }
       );
       setInstalledPacks(res.modpacks);
+      if (Array.isArray(res.enabledMods)) setEnabledMods(res.enabledMods);
       onNotify('Activated modpack and updated enabled.json');
       onRefresh();
     } catch (err: any) {
@@ -813,97 +815,210 @@ export default function ModpacksView({ server, jobs, onRefresh, onNotify }: Modp
             </div>
           </div>
 
-          <div className="rounded-xl border border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7] dark:bg-[#131922] overflow-hidden">
-            {localTmods.length === 0 ? (
-              <div className="p-10 text-center text-sm text-[#586058] dark:text-[#8b98a9]">
-                No .tmod files present yet. Install a modpack from the Browse tab or import local .tmod files.
-              </div>
-            ) : (
+          {/* Enabled Installed Modpacks shown directly inside Mod List */}
+          {(() => {
+            const enabledPacks = installedPacks.filter((p) => p.active);
+            const activePackFilterObj = localPackFilter !== 'all' ? installedPacks.find((p) => p.id === localPackFilter) : null;
+            const packFilterSet = activePackFilterObj
+              ? new Set(activePackFilterObj.installedModFiles.map((f) => f.toLowerCase()))
+              : null;
+            const fileToPackNames = new Map<string, string[]>();
+            for (const pack of installedPacks) {
+              for (const f of pack.installedModFiles) {
+                const k = f.toLowerCase();
+                const list = fileToPackNames.get(k) || [];
+                list.push(pack.title);
+                fileToPackNames.set(k, list);
+              }
+            }
+            const enabledLower = new Set(enabledMods.map((m) => m.toLowerCase()));
+            const filteredMods = localTmods.filter((f) => {
+              if (packFilterSet && !packFilterSet.has(f.toLowerCase())) return false;
+              if (localSearch.trim() && !f.toLowerCase().includes(localSearch.trim().toLowerCase())) return false;
+              return true;
+            });
+
+            return (
               <>
-                <div className="px-4 py-3 border-b border-[#d6d0c4] dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
-                  <input
-                    type="text"
-                    value={localSearch}
-                    onChange={(e) => setLocalSearch(e.target.value)}
-                    placeholder="Filter mods..."
-                    className="px-3 py-1.5 text-xs rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] w-56"
-                  />
-                  <div className="flex items-center gap-2 text-xs">
-                    <span className="font-mono text-[#586058] dark:text-[#8b98a9] tabular-nums">
-                      {enabledMods.length} / {localTmods.length} enabled
-                    </span>
-                    <button
-                      onClick={() => setEnabledMods(localTmods.map((f) => f.replace(/\.tmod$/i, '')))}
-                      className="px-2.5 py-1 rounded border border-[#d6d0c4] dark:border-white/10 cursor-pointer"
-                    >
-                      Enable all
-                    </button>
-                    <button
-                      onClick={() => setEnabledMods([])}
-                      className="px-2.5 py-1 rounded border border-[#d6d0c4] dark:border-white/10 cursor-pointer"
-                    >
-                      Disable all
-                    </button>
-                    <button
-                      disabled={savingEnabled}
-                      onClick={async () => {
-                        setSavingEnabled(true);
-                        try {
-                          await apiFetch(`/api/servers/${server.id}/modpacks/enabled`, {
-                            method: 'PUT',
-                            body: JSON.stringify({ enabledMods }),
-                          });
-                          onNotify(`Saved enabled.json (${enabledMods.length} enabled). Restart server to apply.`);
-                        } catch (err: any) {
-                          onNotify(err.message, 'error');
-                        } finally {
-                          setSavingEnabled(false);
-                        }
-                      }}
-                      className="px-3 py-1 rounded font-medium bg-emerald-700 hover:bg-emerald-600 dark:bg-emerald-600 text-white cursor-pointer disabled:opacity-50"
-                    >
-                      {savingEnabled ? 'Saving...' : 'Save enabled.json'}
-                    </button>
-                  </div>
-                </div>
-                <div className="divide-y divide-[#eae6dd] dark:divide-white/8 max-h-[520px] overflow-y-auto">
-                  {localTmods
-                    .filter((f) => !localSearch.trim() || f.toLowerCase().includes(localSearch.trim().toLowerCase()))
-                    .map((file) => {
-                      const modName = file.replace(/\.tmod$/i, '');
-                      const checked = enabledMods.includes(modName);
-                      return (
-                        <label
-                          key={file}
-                          className="px-4 py-2.5 flex items-center justify-between text-xs font-mono cursor-pointer hover:bg-[#eae6dd]/40 dark:hover:bg-white/4"
+                {enabledPacks.length > 0 && (
+                  <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 overflow-hidden">
+                    <div className="px-4 py-2.5 border-b border-emerald-500/20 flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-800 dark:text-emerald-300">
+                        <Package className="w-3.5 h-3.5" />
+                        Enabled modpacks ({enabledPacks.length})
+                      </span>
+                      {localPackFilter !== 'all' && (
+                        <button
+                          type="button"
+                          onClick={() => setLocalPackFilter('all')}
+                          className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer"
                         >
-                          <span className="flex items-center gap-3 min-w-0">
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={(e) => {
-                                setEnabledMods((prev) =>
-                                  e.target.checked
-                                    ? Array.from(new Set([...prev, modName]))
-                                    : prev.filter((x) => x !== modName)
-                                );
-                              }}
-                              className="accent-emerald-600 w-4 h-4 shrink-0"
-                            />
-                            <span className={checked ? 'text-[#151b17] dark:text-[#e8edf3]' : 'text-[#586058] dark:text-[#6f7e91] line-through'}>
-                              {file}
-                            </span>
+                          Show all mods
+                        </button>
+                      )}
+                    </div>
+                    <div className="divide-y divide-emerald-500/15">
+                      {enabledPacks.map((pack) => {
+                        const packNames = pack.installedModFiles.map((f) => f.replace(/\.tmod$/i, ''));
+                        const enCount = packNames.filter((n) => enabledLower.has(n.toLowerCase())).length;
+                        const isFiltered = localPackFilter === pack.id;
+                        return (
+                          <div
+                            key={pack.id}
+                            className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                              <div className="min-w-0">
+                                <p className="font-medium text-[#151b17] dark:text-[#e8edf3] truncate">{pack.title}</p>
+                                <p className="font-mono text-[11px] text-[#586058] dark:text-[#8b98a9] tabular-nums">
+                                  Modpack · {enCount}/{pack.installedModFiles.length} mods enabled
+                                </p>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => setLocalPackFilter(isFiltered ? 'all' : pack.id)}
+                                className={`px-2.5 py-1 rounded-md border text-[11px] font-medium cursor-pointer ${
+                                  isFiltered
+                                    ? 'border-emerald-500 bg-emerald-600 text-white'
+                                    : 'border-[#d6d0c4] dark:border-white/10 text-[#151b17] dark:text-[#e8edf3] hover:bg-black/5 dark:hover:bg-white/5'
+                                }`}
+                              >
+                                {isFiltered ? 'Showing pack mods' : 'Filter mods'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleTogglePack(pack.id, false, pack.title)}
+                                className="px-2.5 py-1 rounded-md border border-[#d6d0c4] dark:border-white/10 text-[11px] text-[#586058] dark:text-[#8b98a9] hover:text-rose-500 hover:border-rose-500/40 cursor-pointer"
+                              >
+                                Disable
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <div className="rounded-xl border border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7] dark:bg-[#131922] overflow-hidden">
+                  {localTmods.length === 0 ? (
+                    <div className="p-10 text-center text-sm text-[#586058] dark:text-[#8b98a9]">
+                      No .tmod files present yet. Install a modpack from the Browse tab or import local .tmod files.
+                    </div>
+                  ) : (
+                    <>
+                      <div className="px-4 py-3 border-b border-[#d6d0c4] dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            type="text"
+                            value={localSearch}
+                            onChange={(e) => setLocalSearch(e.target.value)}
+                            placeholder="Filter mods..."
+                            className="px-3 py-1.5 text-xs rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] w-56"
+                          />
+                          {installedPacks.length > 0 && (
+                            <select
+                              value={localPackFilter}
+                              onChange={(e) => setLocalPackFilter(e.target.value)}
+                              className="px-2.5 py-1.5 text-xs rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] text-[#151b17] dark:text-[#e8edf3]"
+                              aria-label="Filter by modpack"
+                            >
+                              <option value="all">All installed mods</option>
+                              {installedPacks.map((p) => (
+                                <option key={p.id} value={p.id}>
+                                  {p.title}{p.active ? ' (enabled)' : ''}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 text-xs">
+                          <span className="font-mono text-[#586058] dark:text-[#8b98a9] tabular-nums">
+                            {enabledMods.length} / {localTmods.length} enabled
                           </span>
-                          <span className={checked ? 'text-emerald-600 dark:text-emerald-400' : 'text-[#586058] dark:text-[#6f7e91]'}>
-                            {checked ? 'Enabled' : 'Disabled'}
-                          </span>
-                        </label>
-                      );
-                    })}
+                          <button
+                            onClick={() => setEnabledMods(localTmods.map((f) => f.replace(/\.tmod$/i, '')))}
+                            className="px-2.5 py-1 rounded border border-[#d6d0c4] dark:border-white/10 cursor-pointer"
+                          >
+                            Enable all
+                          </button>
+                          <button
+                            onClick={() => setEnabledMods([])}
+                            className="px-2.5 py-1 rounded border border-[#d6d0c4] dark:border-white/10 cursor-pointer"
+                          >
+                            Disable all
+                          </button>
+                          <button
+                            disabled={savingEnabled}
+                            onClick={async () => {
+                              setSavingEnabled(true);
+                              try {
+                                await apiFetch(`/api/servers/${server.id}/modpacks/enabled`, {
+                                  method: 'PUT',
+                                  body: JSON.stringify({ enabledMods }),
+                                });
+                                onNotify(`Saved enabled.json (${enabledMods.length} enabled). Restart server to apply.`);
+                                loadInstalled();
+                              } catch (err: any) {
+                                onNotify(err.message, 'error');
+                              } finally {
+                                setSavingEnabled(false);
+                              }
+                            }}
+                            className="px-3 py-1 rounded font-medium bg-emerald-700 hover:bg-emerald-600 dark:bg-emerald-600 text-white cursor-pointer disabled:opacity-50"
+                          >
+                            {savingEnabled ? 'Saving...' : 'Save enabled.json'}
+                          </button>
+                        </div>
+                      </div>
+                      <div className="divide-y divide-[#eae6dd] dark:divide-white/8 max-h-[520px] overflow-y-auto">
+                        {filteredMods.map((file) => {
+                          const modName = file.replace(/\.tmod$/i, '');
+                          const checked = enabledMods.includes(modName);
+                          const ownerPacks = fileToPackNames.get(file.toLowerCase()) || [];
+                          return (
+                            <label
+                              key={file}
+                              className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs font-mono cursor-pointer hover:bg-[#eae6dd]/40 dark:hover:bg-white/4"
+                            >
+                              <span className="flex items-center gap-3 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) => {
+                                    setEnabledMods((prev) =>
+                                      e.target.checked
+                                        ? Array.from(new Set([...prev, modName]))
+                                        : prev.filter((x) => x !== modName)
+                                    );
+                                  }}
+                                  className="accent-emerald-600 w-4 h-4 shrink-0"
+                                />
+                                <span className={`truncate ${checked ? 'text-[#151b17] dark:text-[#e8edf3]' : 'text-[#586058] dark:text-[#6f7e91] line-through'}`}>
+                                  {file}
+                                </span>
+                                {ownerPacks.length > 0 && (
+                                  <span className="font-sans text-[10px] px-1.5 py-0.5 rounded bg-[#eae6dd] dark:bg-white/8 text-[#586058] dark:text-[#9aa7b8] truncate max-w-[160px] shrink-0">
+                                    {ownerPacks[0]}
+                                  </span>
+                                )}
+                              </span>
+                              <span className={`shrink-0 ${checked ? 'text-emerald-600 dark:text-emerald-400' : 'text-[#586058] dark:text-[#6f7e91]'}`}>
+                                {checked ? 'Enabled' : 'Disabled'}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </>
+                  )}
                 </div>
               </>
-            )}
-          </div>
+            );
+          })()}
         </div>
       )}
 

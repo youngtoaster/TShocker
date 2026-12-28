@@ -76,6 +76,8 @@ export interface QuickJoinAnimMeta {
   frameWidth: number;
   frameHeight: number;
   frameCount: number;
+  cols?: number;
+  rows?: number;
   delaysMs: number[];
 }
 
@@ -100,10 +102,14 @@ function readQuickJoinAnimMeta(serverId: string, kind: 'logo' | 'menu-bg'): Quic
     const fw = Number(raw.frameWidth || 0);
     const fh = Number(raw.frameHeight || 0);
     if (!Number.isInteger(fc) || fc < 2 || fw <= 0 || fh <= 0 || !Array.isArray(raw.delaysMs)) return null;
+    const cols = Math.max(1, Math.min(fc, Math.round(Number(raw.cols) || 1)));
+    const rows = Math.max(1, Math.round(Number(raw.rows) || Math.ceil(fc / cols)));
     return {
       frameWidth: fw,
       frameHeight: fh,
       frameCount: fc,
+      cols,
+      rows,
       delaysMs: raw.delaysMs.map((d: unknown) => Math.max(20, Math.min(5000, Math.round(Number(d) || 100)))),
     };
   } catch {
@@ -145,11 +151,16 @@ export function saveQuickJoinAsset(
   const animPath = getQuickJoinAnimMetaPath(server.id, kind);
   const previewPath = getQuickJoinPreviewGifPath(server.id, kind);
   if (animMeta && animMeta.frameCount >= 2 && animMeta.frameWidth > 0 && animMeta.frameHeight > 0 && Array.isArray(animMeta.delaysMs)) {
+    const fc = Math.round(animMeta.frameCount);
+    const cols = Math.max(1, Math.min(fc, Math.round(Number(animMeta.cols) || 1)));
+    const rows = Math.max(1, Math.round(Number(animMeta.rows) || Math.ceil(fc / cols)));
     const cleanMeta: QuickJoinAnimMeta = {
       frameWidth: Math.round(animMeta.frameWidth),
       frameHeight: Math.round(animMeta.frameHeight),
-      frameCount: Math.round(animMeta.frameCount),
-      delaysMs: animMeta.delaysMs.slice(0, animMeta.frameCount).map((d) => Math.max(20, Math.min(5000, Math.round(Number(d) || 100)))),
+      frameCount: fc,
+      cols,
+      rows,
+      delaysMs: animMeta.delaysMs.slice(0, fc).map((d) => Math.max(20, Math.min(5000, Math.round(Number(d) || 100)))),
     };
     while (cleanMeta.delaysMs.length < cleanMeta.frameCount) cleanMeta.delaysMs.push(100);
     fs.writeFileSync(animPath, JSON.stringify(cleanMeta), 'utf8');
@@ -392,6 +403,10 @@ function generateQuickJoinSource(
   const [tintR, tintG, tintB] = hexToRgb(cfg.menuTint);
   const logoDelaysLit = logoAnim ? logoAnim.delaysMs.join(', ') : '100';
   const bgDelaysLit = bgAnim ? bgAnim.delaysMs.join(', ') : '100';
+  const logoCols = logoAnim ? Math.max(1, logoAnim.cols || 1) : 1;
+  const logoRows = logoAnim ? Math.max(1, logoAnim.rows || Math.ceil(logoAnim.frameCount / logoCols)) : 1;
+  const bgCols = bgAnim ? Math.max(1, bgAnim.cols || 1) : 1;
+  const bgRows = bgAnim ? Math.max(1, bgAnim.rows || Math.ceil(bgAnim.frameCount / bgCols)) : 1;
 
   const buildTxt = [
     `displayName = Quick Join: ${safeLabel}`,
@@ -405,11 +420,13 @@ function generateQuickJoinSource(
   const sourceCs = `using System;
 using System.Collections;
 using System.IO;
+using System.Linq.Expressions;
 using System.Reflection;
 using Terraria;
 using Terraria.Audio;
 using Terraria.GameContent;
 using Terraria.ID;
+using Terraria.Localization;
 using Terraria.ModLoader;
 using Terraria.UI.Chat;
 
@@ -450,10 +467,14 @@ namespace ${MOD_INTERNAL_NAME}
         private const int LogoFrameCount = ${logoAnim ? logoAnim.frameCount : 1};
         private const int LogoFrameW = ${logoAnim ? logoAnim.frameWidth : 0};
         private const int LogoFrameH = ${logoAnim ? logoAnim.frameHeight : 0};
+        private const int LogoCols = ${logoCols};
+        private const int LogoRows = ${logoRows};
         private static readonly int[] LogoDelaysMs = new[] { ${logoDelaysLit} };
         private const int BgFrameCount = ${bgAnim ? bgAnim.frameCount : 1};
         private const int BgFrameW = ${bgAnim ? bgAnim.frameWidth : 0};
         private const int BgFrameH = ${bgAnim ? bgAnim.frameHeight : 0};
+        private const int BgCols = ${bgCols};
+        private const int BgRows = ${bgRows};
         private static readonly int[] BgDelaysMs = new[] { ${bgDelaysLit} };
 
         private static QuickJoinSystem _instance;
@@ -478,6 +499,24 @@ namespace ${MOD_INTERNAL_NAME}
         private int _bgFrame;
         private float _bgTimerMs;
         private float _bgLastTime = -1f;
+        private object[] _logoSrcRects;
+        private object[] _bgSrcRects;
+        private object _bgDstRect;
+        private int _bgLastSw = -1;
+        private int _bgLastSh = -1;
+        private Action<object, object, object, object> _fastDrawRect;
+        private Action<object, object, object, object, object> _fastDrawSrcRect;
+        private readonly object[] _drawRectArgs = new object[3];
+        private readonly object[] _drawSrcArgs = new object[4];
+
+        // In-game Settings Menu seamless panel expansion state
+        private bool _inIngameOptsDraw;
+        private bool _expandedOuterBg;
+        private float _optsExtraH;
+        private float _optsOuterTop;
+        private float _optsInnerTop;
+        private LocalizedText _settingsMenuLoc;
+        private FieldInfo _locValueField;
 
         // Corruption Spread + Glitch takeover state
         private int _leakPhase; // 0 = idle, 1 = corruption spreading, 2 = fade out
@@ -629,7 +668,7 @@ namespace ${MOD_INTERNAL_NAME}
                 }
                 catch { }
 
-                // Draw custom logo right above the in-game Settings Menu panel
+                // Expand the vanilla Settings Menu outer blue panel seamlessly & suppress duplicate title
                 try
                 {
                     Type ingameOptsType = typeof(Main).Assembly.GetType("Terraria.IngameOptions");
@@ -651,6 +690,37 @@ namespace ${MOD_INTERNAL_NAME}
                             MonoModHooks.Add(drawOpts, optsHook);
                         }
                     }
+
+                    // Hook Utils.DrawInvBG(SpriteBatch, float, float, float, float, Color) to expand the outer box upward behind our logo
+                    Type utilsType = typeof(Main).Assembly.GetType("Terraria.Utils");
+                    if (utilsType != null)
+                    {
+                        foreach (MethodInfo um in utilsType.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic))
+                        {
+                            if (um.Name != "DrawInvBG") continue;
+                            ParameterInfo[] ups = um.GetParameters();
+                            if (ups.Length == 6
+                                && ups[1].ParameterType == typeof(float)
+                                && ups[2].ParameterType == typeof(float)
+                                && ups[3].ParameterType == typeof(float)
+                                && ups[4].ParameterType == typeof(float))
+                            {
+                                Type sbT = ups[0].ParameterType;
+                                Type colorT = ups[5].ParameterType;
+                                Type origT = typeof(Action<,,,,,>).MakeGenericType(sbT, typeof(float), typeof(float), typeof(float), typeof(float), colorT);
+                                Type hookT = typeof(Action<,,,,,,>).MakeGenericType(origT, sbT, typeof(float), typeof(float), typeof(float), typeof(float), colorT);
+                                MethodInfo genericBgHook = typeof(QuickJoinSystem)
+                                    .GetMethod(nameof(OnDrawInvBGFloatTyped), BindingFlags.Static | BindingFlags.NonPublic)
+                                    .MakeGenericMethod(sbT, colorT);
+                                Delegate invHook = Delegate.CreateDelegate(hookT, null, genericBgHook);
+                                MonoModHooks.Add(um, invHook);
+                                break;
+                            }
+                        }
+                    }
+
+                    _settingsMenuLoc = Language.GetText("GameUI.SettingsMenu");
+                    _locValueField = typeof(LocalizedText).GetField("_value", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
                 }
                 catch { }
             }
@@ -659,6 +729,24 @@ namespace ${MOD_INTERNAL_NAME}
         public override void Unload()
         {
             _instance = null;
+        }
+
+        private static void OnDrawInvBGFloatTyped<TSb, TColor>(
+            Action<TSb, float, float, float, float, TColor> orig,
+            TSb sb, float x, float y, float w, float h, TColor c)
+        {
+            QuickJoinSystem inst = _instance;
+            if (inst != null && inst._inIngameOptsDraw && !inst._expandedOuterBg)
+            {
+                inst._expandedOuterBg = true;
+                float extra = inst._optsExtraH;
+                float newY = Math.Max(6f, y - extra);
+                float applied = y - newY;
+                inst._optsOuterTop = newY;
+                orig(sb, x, newY, w, h + applied, c);
+                return;
+            }
+            orig(sb, x, y, w, h, c);
         }
 
         private static void OnUpdateAndDrawModMenuTyped<T1, T2, T3>(
@@ -677,11 +765,47 @@ namespace ${MOD_INTERNAL_NAME}
 
         private static void OnIngameOptionsDrawTyped<TSb>(Action<Main, TSb> orig, Main mainInstance, TSb spriteBatch)
         {
-            orig(mainInstance, spriteBatch);
-            if (_instance != null && _instance._hasAnyCustomLogo && Main.ingameOptionsWindow && !Main.gameMenu)
+            QuickJoinSystem inst = _instance;
+            if (inst == null || !inst._hasAnyCustomLogo || !Main.ingameOptionsWindow || Main.gameMenu)
             {
-                _instance.HandleInGameSettingsLogoDraw(spriteBatch);
+                orig(mainInstance, spriteBatch);
+                return;
             }
+
+            // Compute exact vanilla IngameOptions V_11.Y = screenHeight/2 - 240, outer top = V_11.Y - 20
+            float innerTop = Main.screenHeight * 0.5f - 240f;
+            float outerTop = innerTop - 20f;
+            float targetHeaderH = inst.ComputeSettingsHeaderHeight();
+            float extra = Math.Max(0f, targetHeaderH - 36f);
+            inst._optsInnerTop = innerTop;
+            inst._optsExtraH = extra;
+            inst._optsOuterTop = Math.Max(6f, outerTop - extra);
+            inst._expandedOuterBg = false;
+            inst._inIngameOptsDraw = true;
+
+            // Suppress vanilla "Settings Menu" text cleanly so it never draws twice!
+            string savedTitle = null;
+            bool suppressedTitle = false;
+            try
+            {
+                if (inst._settingsMenuLoc != null && inst._locValueField != null)
+                {
+                    savedTitle = inst._locValueField.GetValue(inst._settingsMenuLoc) as string;
+                    inst._locValueField.SetValue(inst._settingsMenuLoc, "");
+                    suppressedTitle = true;
+                }
+                orig(mainInstance, spriteBatch);
+            }
+            finally
+            {
+                inst._inIngameOptsDraw = false;
+                if (suppressedTitle)
+                {
+                    try { inst._locValueField.SetValue(inst._settingsMenuLoc, savedTitle ?? "Settings Menu"); } catch { }
+                }
+            }
+
+            inst.HandleInGameSettingsLogoDraw(spriteBatch);
         }
 
         private static void OnDrawBGTyped(Action<Main> orig, Main self)
@@ -749,6 +873,42 @@ namespace ${MOD_INTERNAL_NAME}
                 _sbDrawCustom = _sbDrawRect;
                 Type nullableRectT = typeof(Nullable<>).MakeGenericType(rectT);
                 _sbDrawSrcRect = sbT.GetMethod("Draw", new[] { texT, rectT, nullableRectT, colorT });
+
+                // Compile fast native-speed delegates to eliminate per-frame reflection lag on animated backgrounds!
+                try
+                {
+                    if (_sbDrawRect != null)
+                    {
+                        var pSb = Expression.Parameter(typeof(object), "sb");
+                        var pTex = Expression.Parameter(typeof(object), "tex");
+                        var pDst = Expression.Parameter(typeof(object), "dst");
+                        var pCol = Expression.Parameter(typeof(object), "col");
+                        var call = Expression.Call(
+                            Expression.Convert(pSb, sbT),
+                            _sbDrawRect,
+                            Expression.Convert(pTex, texT),
+                            Expression.Convert(pDst, rectT),
+                            Expression.Convert(pCol, colorT));
+                        _fastDrawRect = Expression.Lambda<Action<object, object, object, object>>(call, pSb, pTex, pDst, pCol).Compile();
+                    }
+                    if (_sbDrawSrcRect != null)
+                    {
+                        var pSb = Expression.Parameter(typeof(object), "sb");
+                        var pTex = Expression.Parameter(typeof(object), "tex");
+                        var pDst = Expression.Parameter(typeof(object), "dst");
+                        var pSrc = Expression.Parameter(typeof(object), "src");
+                        var pCol = Expression.Parameter(typeof(object), "col");
+                        var call = Expression.Call(
+                            Expression.Convert(pSb, sbT),
+                            _sbDrawSrcRect,
+                            Expression.Convert(pTex, texT),
+                            Expression.Convert(pDst, rectT),
+                            Expression.Convert(pSrc, nullableRectT),
+                            Expression.Convert(pCol, colorT));
+                        _fastDrawSrcRect = Expression.Lambda<Action<object, object, object, object, object>>(call, pSb, pTex, pDst, pSrc, pCol).Compile();
+                    }
+                }
+                catch { }
                 if (gdT != null)
                 {
                     _texFromStream = texT.GetMethod("FromStream", new[] { gdT, typeof(Stream) });
@@ -879,6 +1039,8 @@ namespace ${MOD_INTERNAL_NAME}
                             {
                                 _logoW = (int)(_texWidth?.GetValue(_customLogoTex) ?? 1);
                                 _logoH = (int)(_texHeight?.GetValue(_customLogoTex) ?? 1);
+                                if (LogoFrameCount > 1 && LogoFrameW > 0 && LogoFrameH > 0)
+                                    _logoSrcRects = BuildFrameRects(_logoW, LogoFrameW, LogoFrameH, LogoFrameCount, LogoCols);
                             }
                         }
                     }
@@ -895,12 +1057,29 @@ namespace ${MOD_INTERNAL_NAME}
                             {
                                 _bgW = (int)(_texWidth?.GetValue(_customBgTex) ?? 1);
                                 _bgH = (int)(_texHeight?.GetValue(_customBgTex) ?? 1);
+                                if (BgFrameCount > 1 && BgFrameW > 0 && BgFrameH > 0)
+                                    _bgSrcRects = BuildFrameRects(_bgW, BgFrameW, BgFrameH, BgFrameCount, BgCols);
                             }
                         }
                     }
                 }
             }
             catch { }
+        }
+
+        private object[] BuildFrameRects(int texW, int frameW, int frameH, int frameCount, int cols)
+        {
+            int effectiveCols = Math.Max(1, cols);
+            if (effectiveCols * frameW > texW + 2)
+                effectiveCols = 1;
+            var arr = new object[frameCount];
+            for (int i = 0; i < frameCount; i++)
+            {
+                int cx = (i % effectiveCols) * frameW;
+                int cy = (i / effectiveCols) * frameH;
+                arr[i] = _rectCtor.Invoke(new object[] { cx, cy, frameW, frameH });
+            }
+            return arr;
         }
 
         private int AdvanceAnimFrame(ref int frame, ref float timerMs, ref float lastTime, int count, int[] delays)
@@ -924,17 +1103,35 @@ namespace ${MOD_INTERNAL_NAME}
             return frame;
         }
 
-        private void DrawAnimatedTex(object sb, object tex, object dstRect, int frame, int frameW, int frameH, int frameCount)
+        private void DrawAnimatedTex(object sb, object tex, object dstRect, int frame, object[] cachedSrcRects, int frameCount)
         {
-            if (frameCount > 1 && frameW > 0 && frameH > 0 && _sbDrawSrcRect != null)
+            if (frameCount > 1 && cachedSrcRects != null && frame >= 0 && frame < cachedSrcRects.Length)
             {
-                object srcRect = _rectCtor.Invoke(new object[] { 0, frame * frameH, frameW, frameH });
-                _sbDrawSrcRect.Invoke(sb, new object[] { tex, dstRect, srcRect, _whiteColor });
+                object srcRect = cachedSrcRects[frame];
+                if (_fastDrawSrcRect != null)
+                {
+                    _fastDrawSrcRect(sb, tex, dstRect, srcRect, _whiteColor);
+                    return;
+                }
+                if (_sbDrawSrcRect != null)
+                {
+                    _drawSrcArgs[0] = tex;
+                    _drawSrcArgs[1] = dstRect;
+                    _drawSrcArgs[2] = srcRect;
+                    _drawSrcArgs[3] = _whiteColor;
+                    _sbDrawSrcRect.Invoke(sb, _drawSrcArgs);
+                    return;
+                }
             }
-            else
+            if (_fastDrawRect != null)
             {
-                _sbDrawCustom.Invoke(sb, new object[] { tex, dstRect, _whiteColor });
+                _fastDrawRect(sb, tex, dstRect, _whiteColor);
+                return;
             }
+            _drawRectArgs[0] = tex;
+            _drawRectArgs[1] = dstRect;
+            _drawRectArgs[2] = _whiteColor;
+            _sbDrawCustom.Invoke(sb, _drawRectArgs);
         }
 
         private void HandleAfterDrawBG()
@@ -953,13 +1150,18 @@ namespace ${MOD_INTERNAL_NAME}
                     int srcW = BgFrameCount > 1 && BgFrameW > 0 ? BgFrameW : _bgW;
                     int srcH = BgFrameCount > 1 && BgFrameH > 0 ? BgFrameH : _bgH;
                     int f = AdvanceAnimFrame(ref _bgFrame, ref _bgTimerMs, ref _bgLastTime, BgFrameCount, BgDelaysMs);
-                    float scale = Math.Max((float)sw / srcW, (float)sh / srcH);
-                    int dw = (int)Math.Ceiling(srcW * scale);
-                    int dh = (int)Math.Ceiling(srcH * scale);
-                    int dx = (sw - dw) / 2;
-                    int dy = (sh - dh) / 2;
-                    object rect = _rectCtor.Invoke(new object[] { dx, dy, dw, dh });
-                    DrawAnimatedTex(sb, _customBgTex, rect, f, srcW, srcH, BgFrameCount);
+                    if (_bgDstRect == null || sw != _bgLastSw || sh != _bgLastSh)
+                    {
+                        _bgLastSw = sw;
+                        _bgLastSh = sh;
+                        float scale = Math.Max((float)sw / srcW, (float)sh / srcH);
+                        int dw = (int)Math.Ceiling(srcW * scale);
+                        int dh = (int)Math.Ceiling(srcH * scale);
+                        int dx = (sw - dw) / 2;
+                        int dy = (sh - dh) / 2;
+                        _bgDstRect = _rectCtor.Invoke(new object[] { dx, dy, dw, dh });
+                    }
+                    DrawAnimatedTex(sb, _customBgTex, _bgDstRect, f, _bgSrcRects, BgFrameCount);
                 }
 
                 if (HasMenuTint)
@@ -1082,12 +1284,36 @@ namespace ${MOD_INTERNAL_NAME}
             catch { }
         }
 
+        private float ComputeSettingsHeaderHeight()
+        {
+            try
+            {
+                if (!EnsureGraphicsReady()) return 110f;
+                EnsureCustomTextures();
+                float maxAvail = Math.Max(64f, (Main.screenHeight * 0.5f - 240f) - 10f + 20f);
+                if (_customLogoTex != null && _logoW > 0 && _logoH > 0)
+                {
+                    int srcW = LogoFrameCount > 1 && LogoFrameW > 0 ? LogoFrameW : _logoW;
+                    int srcH = LogoFrameCount > 1 && LogoFrameH > 0 ? LogoFrameH : _logoH;
+                    float maxW = Math.Min(460f, Main.screenWidth * 0.42f);
+                    float maxH = Math.Min(138f, maxAvail);
+                    float sc = Math.Min(maxW / srcW, maxH / srcH);
+                    return Math.Max(48f, srcH * sc + 16f);
+                }
+                if (!string.IsNullOrEmpty(LogoText))
+                    return 64f;
+            }
+            catch { }
+            return 90f;
+        }
+
         private void HandleMenuLogoDraw(object sb)
         {
             try
             {
                 if (!Main.gameMenu || !EnsureGraphicsReady()) return;
                 EnsureCustomTextures();
+                _pixelTex ??= GetAssetValue(ReadStaticMember(FindStaticMember(typeof(TextureAssets), "MagicPixel")));
                 _titleFont ??= GetAssetValue(ReadStaticMember(FindStaticMember(typeof(FontAssets), "DeathText")));
                 _subFont ??= GetAssetValue(ReadStaticMember(FindStaticMember(typeof(FontAssets), "MouseText")));
                 DrawCustomLogoOverlay(sb, false);
@@ -1101,6 +1327,7 @@ namespace ${MOD_INTERNAL_NAME}
             {
                 if (!EnsureGraphicsReady()) return;
                 EnsureCustomTextures();
+                _pixelTex ??= GetAssetValue(ReadStaticMember(FindStaticMember(typeof(TextureAssets), "MagicPixel")));
                 _titleFont ??= GetAssetValue(ReadStaticMember(FindStaticMember(typeof(FontAssets), "DeathText")));
                 _subFont ??= GetAssetValue(ReadStaticMember(FindStaticMember(typeof(FontAssets), "MouseText")));
                 DrawCustomLogoOverlay(sb, true);
@@ -1117,79 +1344,72 @@ namespace ${MOD_INTERNAL_NAME}
                 int srcH = LogoFrameCount > 1 && LogoFrameH > 0 ? LogoFrameH : _logoH;
                 int f = AdvanceAnimFrame(ref _logoFrame, ref _logoTimerMs, ref _logoLastTime, LogoFrameCount, LogoDelaysMs);
 
-                float maxW = inGameSettings
-                    ? Math.Min(460f, Main.screenWidth * 0.42f)
-                    : Math.Min(760f, Main.screenWidth * 0.68f);
-                float maxH = inGameSettings
-                    ? 156f
-                    : Math.Min(255f, Main.screenHeight * 0.34f);
-
-                float scale = Math.Min(maxW / srcW, maxH / srcH);
-                int dw = Math.Max(1, (int)(srcW * scale));
-                int dh = Math.Max(1, (int)(srcH * scale));
-                int dx = (Main.screenWidth - dw) / 2;
-
-                int dy;
                 if (inGameSettings)
                 {
-                    // Expand Terraria's blue Settings panel upward behind the logo and shift "Settings Menu" down cleanly
-                    int panelW = Math.Min(670, Main.screenWidth - 40);
-                    int panelLeft = (Main.screenWidth - panelW) / 2;
-                    float panelTop = Main.screenHeight * 0.5f - 230f;
-                    int extTop = Math.Max(6, (int)(panelTop - dh + 6f));
-                    int extBottom = (int)(panelTop + 56f);
-                    int extH = Math.Max(1, extBottom - extTop);
-
-                    object panelBorder = _colorCtor.Invoke(new object[] { 19, 17, 56, 225 });
-                    object panelFill = _colorCtor.Invoke(new object[] { 63, 65, 151, 200 });
-                    // Draw matching blue extension with rounded-feeling top corners
-                    FillRect(sb, panelLeft + 4, extTop, panelW - 8, 2, panelBorder);
-                    FillRect(sb, panelLeft + 2, extTop + 2, panelW - 4, 2, panelBorder);
-                    FillRect(sb, panelLeft, extTop + 4, panelW, extH - 4, panelBorder);
-                    FillRect(sb, panelLeft + 4, extTop + 2, panelW - 8, 2, panelFill);
-                    FillRect(sb, panelLeft + 2, extTop + 4, panelW - 4, extH - 4, panelFill);
-
-                    // Draw transparent custom logo cleanly centered inside the expanded blue header
-                    dy = extTop + 10;
+                    // Place logo cleanly inside the seamlessly expanded rounded blue Settings panel header!
+                    float headingY = _optsInnerTop + 16f;
+                    float headerTop = _optsOuterTop + 8f;
+                    float availH = Math.Max(38f, (headingY - 6f) - headerTop);
+                    float maxW = Math.Min(480f, Main.screenWidth * 0.44f);
+                    float scale = Math.Min(maxW / srcW, availH / srcH);
+                    int dw = Math.Max(1, (int)(srcW * scale));
+                    int dh = Math.Max(1, (int)(srcH * scale));
+                    int dx = (Main.screenWidth - dw) / 2;
+                    int dy = (int)(headerTop + (availH - dh) * 0.5f);
                     object rect = _rectCtor.Invoke(new object[] { dx, dy, dw, dh });
-                    DrawAnimatedTex(sb, _customLogoTex, rect, f, srcW, srcH, LogoFrameCount);
+                    DrawAnimatedTex(sb, _customLogoTex, rect, f, _logoSrcRects, LogoFrameCount);
 
-                    // Redraw "Settings Menu" cleanly BELOW the logo right above General / Volume
+                    // Draw "Settings Menu" ONCE cleanly between the logo and General / Volume (sub-panels start at _optsInnerTop + 50f)
                     if (_subFont != null)
                     {
                         string heading = "Settings Menu";
                         Measure(_subFont, heading, out float hw, out float _);
-                        float hx = Main.screenWidth * 0.5f - hw * 0.95f * 0.5f;
-                        float hy = panelTop + 26f;
-                        DrawText(sb, _subFont, heading, hx, hy, _whiteColor, 0.95f);
+                        float hx = Main.screenWidth * 0.5f - hw * 0.96f * 0.5f;
+                        DrawText(sb, _subFont, heading, hx, headingY, _whiteColor, 0.96f);
                     }
                     return;
                 }
-                else
-                {
-                    // Large floating transparent logo centered cleanly above Single Player / Connecting text
-                    float targetCenterY = Main.screenHeight <= 760 ? 124f : 142f;
-                    dy = Math.Max(8, (int)(targetCenterY - dh * 0.5f));
-                }
+
+                float menuMaxW = Math.Min(760f, Main.screenWidth * 0.68f);
+                float menuMaxH = Math.Min(255f, Main.screenHeight * 0.34f);
+                float mScale = Math.Min(menuMaxW / srcW, menuMaxH / srcH);
+                int mdw = Math.Max(1, (int)(srcW * mScale));
+                int mdh = Math.Max(1, (int)(srcH * mScale));
+                int mdx = (Main.screenWidth - mdw) / 2;
+                float targetCenterY = Main.screenHeight <= 760 ? 124f : 142f;
+                int mdy = Math.Max(8, (int)(targetCenterY - mdh * 0.5f));
 
                 // Pure alpha transparency — NO dark rectangle or border bars behind the logo!
-                object menuRect = _rectCtor.Invoke(new object[] { dx, dy, dw, dh });
-                DrawAnimatedTex(sb, _customLogoTex, menuRect, f, srcW, srcH, LogoFrameCount);
+                object menuRect = _rectCtor.Invoke(new object[] { mdx, mdy, mdw, mdh });
+                DrawAnimatedTex(sb, _customLogoTex, menuRect, f, _logoSrcRects, LogoFrameCount);
             }
             else if (!string.IsNullOrEmpty(LogoText))
             {
                 object font = FontStyle == "compact" ? _subFont : _titleFont;
                 if (font == null) return;
                 float baseScale = FontStyle == "bold" ? 1.55f : FontStyle == "classic" ? 1.25f : FontStyle == "compact" ? 2.4f : 1.38f;
-                float scale = inGameSettings ? baseScale * 0.72f : baseScale;
+                float scale = inGameSettings ? baseScale * 0.68f : baseScale;
                 Measure(font, LogoText, out float lw, out float lh);
                 float dw = lw * scale;
                 float dh = lh * scale;
                 float dx = Main.screenWidth * 0.5f - dw * 0.5f;
-                float dy = inGameSettings
-                    ? Math.Max(12f, Main.screenHeight * 0.5f - 230f - dh + 30f)
-                    : Math.Max(18f, (Main.screenHeight <= 760 ? 124f : 142f) - dh * 0.5f);
-                DrawText(sb, font, LogoText, dx, dy, _goldColor, scale);
+                if (inGameSettings)
+                {
+                    float headingY = _optsInnerTop + 16f;
+                    float headerTop = _optsOuterTop + 8f;
+                    float availH = Math.Max(28f, (headingY - 6f) - headerTop);
+                    float dy = headerTop + (availH - dh) * 0.5f;
+                    DrawText(sb, font, LogoText, dx, dy, _goldColor, scale);
+                    if (_subFont != null)
+                    {
+                        string heading = "Settings Menu";
+                        Measure(_subFont, heading, out float hw, out float _);
+                        DrawText(sb, _subFont, heading, Main.screenWidth * 0.5f - hw * 0.96f * 0.5f, headingY, _whiteColor, 0.96f);
+                    }
+                    return;
+                }
+                float mdy = Math.Max(18f, (Main.screenHeight <= 760 ? 124f : 142f) - dh * 0.5f);
+                DrawText(sb, font, LogoText, dx, mdy, _goldColor, scale);
             }
         }
 
@@ -1248,9 +1468,17 @@ namespace ${MOD_INTERNAL_NAME}
 
         private void FillRect(object sb, int x, int y, int w, int h, object color)
         {
-            if (w <= 0 || h <= 0) return;
+            if (w <= 0 || h <= 0 || _pixelTex == null) return;
             object rect = _rectCtor.Invoke(new object[] { x, y, w, h });
-            _sbDrawRect.Invoke(sb, new object[] { _pixelTex, rect, color });
+            if (_fastDrawRect != null)
+            {
+                _fastDrawRect(sb, _pixelTex, rect, color);
+                return;
+            }
+            _drawRectArgs[0] = _pixelTex;
+            _drawRectArgs[1] = rect;
+            _drawRectArgs[2] = color;
+            _sbDrawRect.Invoke(sb, _drawRectArgs);
         }
 
         private object ColorLerp(object a, object b, float t) => _colorLerp.Invoke(null, new object[] { a, b, t });
@@ -1617,7 +1845,7 @@ namespace ${MOD_INTERNAL_NAME}
                     int dx = (int)(centerX - dw * 0.5f);
                     int dy = (int)(centerY - dh * 0.62f - 18f);
                     object rect = _rectCtor.Invoke(new object[] { dx, dy, dw, dh });
-                    DrawAnimatedTex(sb, _customLogoTex, rect, f, srcW, srcH, LogoFrameCount);
+                    DrawAnimatedTex(sb, _customLogoTex, rect, f, _logoSrcRects, LogoFrameCount);
                     textTopY = dy + dh + 14f;
                 }
                 else

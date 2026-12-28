@@ -826,8 +826,8 @@ export async function startInstallOrUpdateModpackJob(
         active: alreadyActive,
         updateAvailable: false,
       };
-      // Deactivate previous active pack on this server
-      const updatedList = [record, ...current.map((r) => ({ ...r, active: false }))];
+      // Preserve active state on previously installed modpacks (never auto-disable other packs!)
+      const updatedList = [record, ...current];
       writeInstalledModpacks(server.id, updatedList);
 
       // Record on server log
