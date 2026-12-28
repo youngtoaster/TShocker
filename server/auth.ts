@@ -1,6 +1,9 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { Request, Response, NextFunction } from 'express';
 import { appStore } from './store.ts';
+import { getDataRoot } from './paths.ts';
 
 export interface StudioSession {
   token: string;
@@ -10,8 +13,72 @@ export interface StudioSession {
   expiresAt: number;
 }
 
+interface StoredSession {
+  tokenHash: string;
+  username: string;
+  role: 'owner' | 'admin';
+  createdAt: number;
+  expiresAt: number;
+}
+
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24; // 24 hours
-const activeSessions = new Map<string, StudioSession>();
+const REMEMBER_TTL_MS = 1000 * 60 * 60 * 24 * 30; // 30 days
+const activeSessions = new Map<string, StoredSession>();
+let sessionsLoaded = false;
+
+function sessionsFilePath(): string {
+  return path.join(getDataRoot(), 'studio-sessions.json');
+}
+
+function hashToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function loadSessions() {
+  if (sessionsLoaded) return;
+  sessionsLoaded = true;
+  try {
+    const file = sessionsFilePath();
+    if (!fs.existsSync(file)) return;
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!Array.isArray(raw)) return;
+    const now = Date.now();
+    for (const item of raw) {
+      if (
+        item &&
+        typeof item.tokenHash === 'string' &&
+        typeof item.username === 'string' &&
+        (item.role === 'owner' || item.role === 'admin') &&
+        typeof item.expiresAt === 'number' &&
+        item.expiresAt > now
+      ) {
+        activeSessions.set(item.tokenHash, {
+          tokenHash: item.tokenHash,
+          username: item.username,
+          role: item.role,
+          createdAt: Number(item.createdAt) || now,
+          expiresAt: item.expiresAt,
+        });
+      }
+    }
+  } catch {}
+}
+
+function saveSessions() {
+  try {
+    const now = Date.now();
+    const list: StoredSession[] = [];
+    for (const [k, s] of activeSessions.entries()) {
+      if (s.expiresAt <= now) {
+        activeSessions.delete(k);
+      } else {
+        list.push(s);
+      }
+    }
+    fs.mkdirSync(getDataRoot(), { recursive: true });
+    fs.writeFileSync(sessionsFilePath(), JSON.stringify(list, null, 2), 'utf8');
+  } catch {}
+}
 
 function getEnvPasscode(): string {
   return String(process.env.TSHOCK_STUDIO_PASSCODE || '').trim();
@@ -39,36 +106,59 @@ export function verifyPasscodeConstantTime(candidate: string): boolean {
   return crypto.timingSafeEqual(a, b);
 }
 
-export function createStudioSession(username: string, role: 'owner' | 'admin'): StudioSession {
+export function createStudioSession(username: string, role: 'owner' | 'admin', remember = true): StudioSession {
+  loadSessions();
   const token = crypto.randomBytes(32).toString('base64url');
+  const tokenHash = hashToken(token);
   const now = Date.now();
-  const session: StudioSession = {
-    token,
+  const ttl = remember ? REMEMBER_TTL_MS : SESSION_TTL_MS;
+  const stored: StoredSession = {
+    tokenHash,
     username,
     role,
     createdAt: now,
-    expiresAt: now + SESSION_TTL_MS,
+    expiresAt: now + ttl,
   };
-  activeSessions.set(token, session);
-  return session;
+  activeSessions.set(tokenHash, stored);
+  saveSessions();
+  return {
+    token,
+    username,
+    role,
+    createdAt: stored.createdAt,
+    expiresAt: stored.expiresAt,
+  };
 }
 
 export function revokeStudioSession(token: string) {
-  activeSessions.delete(token);
+  loadSessions();
+  const tokenHash = hashToken(token);
+  if (activeSessions.delete(tokenHash)) {
+    saveSessions();
+  }
 }
 
 export function getSessionFromRequest(req: Request): StudioSession | null {
+  loadSessions();
   const auth = req.headers.authorization || '';
   if (!auth.startsWith('Bearer ')) return null;
   const token = auth.slice(7).trim();
   if (!token) return null;
-  const session = activeSessions.get(token);
-  if (!session) return null;
-  if (session.expiresAt < Date.now()) {
-    activeSessions.delete(token);
+  const tokenHash = hashToken(token);
+  const stored = activeSessions.get(tokenHash);
+  if (!stored) return null;
+  if (stored.expiresAt < Date.now()) {
+    activeSessions.delete(tokenHash);
+    saveSessions();
     return null;
   }
-  return session;
+  return {
+    token,
+    username: stored.username,
+    role: stored.role,
+    createdAt: stored.createdAt,
+    expiresAt: stored.expiresAt,
+  };
 }
 
 export interface AuthedStudioRequest extends Request {

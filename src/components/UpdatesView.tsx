@@ -138,7 +138,7 @@ export default function UpdatesView({
                 TShocker desktop app
               </h2>
               <span className="font-mono text-xs text-[#586058] dark:text-[#8b98a9]">
-                v{updates?.app.currentVersion || '7.15.0'}
+                v{updates?.app.currentVersion || '7.15.1'}
               </span>
               {updates?.app.updateAvailable ? (
                 <span className="text-xs font-medium text-amber-600 dark:text-amber-400">

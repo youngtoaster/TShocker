@@ -1,9 +1,30 @@
-// Session token lives strictly in JS memory (never localStorage/sessionStorage).
-let studioAuthToken = '';
+const TOKEN_STORAGE_KEY = 'tshocker_studio_token';
+
+function readStoredToken(): string {
+  try {
+    return localStorage.getItem(TOKEN_STORAGE_KEY) || sessionStorage.getItem(TOKEN_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+let studioAuthToken = readStoredToken();
 let onUnauthorizedHandler: (() => void) | null = null;
 
-export function setStudioAuthToken(token: string) {
+export function setStudioAuthToken(token: string, remember = true) {
   studioAuthToken = token || '';
+  try {
+    if (!studioAuthToken) {
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
+      sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    } else if (remember) {
+      localStorage.setItem(TOKEN_STORAGE_KEY, studioAuthToken);
+      sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    } else {
+      sessionStorage.setItem(TOKEN_STORAGE_KEY, studioAuthToken);
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
+    }
+  } catch {}
 }
 
 export function getStudioAuthToken(): string {
@@ -28,7 +49,7 @@ export async function apiFetch<T = any>(url: string, options: RequestInit = {}):
   });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && !url.startsWith('/api/auth/')) {
-    studioAuthToken = '';
+    setStudioAuthToken('');
     onUnauthorizedHandler?.();
   }
   if (!res.ok) {

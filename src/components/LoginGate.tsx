@@ -19,6 +19,7 @@ export default function LoginGate({ authStatus, dark, onToggleTheme, onAuthentic
   const [username, setUsername] = useState(isSetup ? 'owner' : '');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [rememberMe, setRememberMe] = useState(true);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -45,9 +46,10 @@ export default function LoginGate({ authStatus, dark, onToggleTheme, onAuthentic
         body: JSON.stringify({
           username: username.trim() || (isPasscodeOnly ? 'owner' : ''),
           password,
+          remember: rememberMe,
         }),
       });
-      setStudioAuthToken(res.token);
+      setStudioAuthToken(res.token, rememberMe);
       onAuthenticated(res.user);
     } catch (err: any) {
       setError(err.message || 'Authentication failed.');
@@ -161,6 +163,16 @@ export default function LoginGate({ authStatus, dark, onToggleTheme, onAuthentic
             </div>
           )}
 
+          <label className="flex items-center gap-2 text-xs text-[#586058] dark:text-[#8b98a9] cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={rememberMe}
+              onChange={(e) => setRememberMe(e.target.checked)}
+              className="accent-emerald-600 rounded w-3.5 h-3.5"
+            />
+            Keep me signed in on this browser (30 days)
+          </label>
+
           <button
             type="submit"
             disabled={busy}
@@ -171,7 +183,9 @@ export default function LoginGate({ authStatus, dark, onToggleTheme, onAuthentic
           </button>
 
           <p className="text-center text-[11px] text-[#586058] dark:text-[#8b98a9]">
-            Session stays in browser memory only and clears on refresh or sign-out.
+            {rememberMe
+              ? 'Session persists across refreshes and app restarts until you sign out.'
+              : 'Session clears when you close this browser tab.'}
           </p>
         </form>
       </div>

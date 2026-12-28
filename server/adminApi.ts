@@ -85,7 +85,8 @@ export function createAdminApiRouter() {
       const username = String(req.body?.username || '').trim();
       const password = String(req.body?.password || '');
       const owner = appStore.createStudioAdmin(username, password, 'owner');
-      const session = createStudioSession(owner.username, owner.role);
+      const remember = req.body?.remember !== false;
+      const session = createStudioSession(owner.username, owner.role, remember);
       return res.status(201).json({
         token: session.token,
         user: { username: owner.username, role: owner.role },
@@ -100,9 +101,11 @@ export function createAdminApiRouter() {
     const password = String(req.body?.password || '');
     if (!password) return res.status(400).json({ error: 'Password is required.' });
 
+    const remember = req.body?.remember !== false;
+
     // Environment passcode override always works as owner
     if (hasEnvPasscode() && verifyPasscodeConstantTime(password)) {
-      const session = createStudioSession(username || 'owner', 'owner');
+      const session = createStudioSession(username || 'owner', 'owner', remember);
       return res.json({
         token: session.token,
         user: { username: session.username, role: session.role },
@@ -117,7 +120,7 @@ export function createAdminApiRouter() {
     if (!acct) {
       return res.status(401).json({ error: 'Invalid username or password.' });
     }
-    const session = createStudioSession(acct.username, acct.role);
+    const session = createStudioSession(acct.username, acct.role, remember);
     return res.json({
       token: session.token,
       user: { username: acct.username, role: acct.role },
