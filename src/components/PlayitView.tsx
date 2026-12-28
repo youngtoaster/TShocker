@@ -18,9 +18,54 @@ import {
   ArrowRight,
   Zap,
   Hammer,
+  Upload,
+  X,
 } from 'lucide-react';
-import type { JobState, PlayitStatus, QuickJoinModStatus, ServerDetail } from '../types';
+import type {
+  JobState,
+  PlayitStatus,
+  QuickJoinButtonPosition,
+  QuickJoinFontStyle,
+  QuickJoinModStatus,
+  ServerDetail,
+} from '../types';
 import { apiFetch, copyToClipboard, openExternalUrl } from '../lib/api';
+
+const POS_OPTIONS: Array<{ id: QuickJoinButtonPosition; label: string; style: React.CSSProperties }> = [
+  { id: 'top-left', label: 'Top left', style: { top: '8%', left: '4%' } },
+  { id: 'top-center', label: 'Top center', style: { top: '8%', left: '50%', transform: 'translateX(-50%)' } },
+  { id: 'top-right', label: 'Top right', style: { top: '8%', right: '4%' } },
+  { id: 'center-left', label: 'Center left', style: { top: '50%', left: '4%', transform: 'translateY(-50%)' } },
+  { id: 'center-right', label: 'Center right', style: { top: '50%', right: '4%', transform: 'translateY(-50%)' } },
+  { id: 'bottom-left', label: 'Bottom left', style: { bottom: '10%', left: '4%' } },
+  { id: 'bottom-center', label: 'Bottom center', style: { bottom: '10%', left: '50%', transform: 'translateX(-50%)' } },
+  { id: 'bottom-right', label: 'Bottom right', style: { bottom: '10%', right: '4%' } },
+];
+
+async function resizeImageToPngDataUrl(file: File, maxW: number, maxH: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read image file.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image file.'));
+      img.onload = () => {
+        const scale = Math.min(1, maxW / img.width, maxH / img.height);
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return reject(new Error('Canvas unavailable.'));
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL('image/png'));
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 interface PlayitViewProps {
   server: ServerDetail;
@@ -60,6 +105,13 @@ export default function PlayitView({
   const [qjmHost, setQjmHost] = useState('');
   const [qjmPort, setQjmPort] = useState(String(server.port || 7777));
   const [qjmShowAddr, setQjmShowAddr] = useState(true);
+  const [qjmAutoSelect, setQjmAutoSelect] = useState(false);
+  const [qjmPos, setQjmPos] = useState<QuickJoinButtonPosition>('bottom-center');
+  const [qjmFont, setQjmFont] = useState<QuickJoinFontStyle>('default');
+  const [qjmLogoText, setQjmLogoText] = useState('');
+  const [qjmMenuTint, setQjmMenuTint] = useState('');
+  const [qjmLogoUrl, setQjmLogoUrl] = useState<string | null>(null);
+  const [qjmBgUrl, setQjmBgUrl] = useState<string | null>(null);
   const [qjmIncludePw, setQjmIncludePw] = useState(false);
   const [qjmPassword, setQjmPassword] = useState('');
   const [qjmError, setQjmError] = useState('');
@@ -69,15 +121,24 @@ export default function PlayitView({
     let cancelled = false;
     (async () => {
       try {
-        const res = await apiFetch<QuickJoinModStatus>(`/api/servers/${server.id}/quick-join-mod`);
+        const res = await apiFetch<
+          QuickJoinModStatus & { logoPreviewUrl?: string | null; menuBgPreviewUrl?: string | null }
+        >(`/api/servers/${server.id}/quick-join-mod`);
         if (cancelled) return;
         setQjmStatus(res);
         setQjmError(res.lastBuildError || '');
+        setQjmLogoUrl(res.logoPreviewUrl || null);
+        setQjmBgUrl(res.menuBgPreviewUrl || null);
         if (qjmLoadedFor !== server.id) {
           setQjmLabel(res.config.label || `JOIN ${(server.name || 'SERVER').toUpperCase()}`);
           setQjmHost(res.config.host || '');
           setQjmPort(String(res.config.port || server.port || 7777));
           setQjmShowAddr(res.config.showAddress !== false);
+          setQjmAutoSelect(Boolean(res.config.autoSelectFirstPlayer));
+          setQjmPos(res.config.buttonPosition || 'bottom-center');
+          setQjmFont(res.config.fontStyle || 'default');
+          setQjmLogoText(res.config.logoText || '');
+          setQjmMenuTint(res.config.menuTint || '');
           setQjmIncludePw(Boolean(res.config.includePassword));
           setQjmPassword(res.config.password || '');
           setQjmLoadedFor(server.id);
@@ -86,6 +147,58 @@ export default function PlayitView({
     })();
     return () => { cancelled = true; };
   }, [server.id, server.name, server.port, qjmLoadedFor]);
+
+  const handleUploadQjmAsset = async (kind: 'logo' | 'menu-bg', file: File) => {
+    setQjmBusy(true);
+    setQjmError('');
+    try {
+      const dataUrl = await resizeImageToPngDataUrl(
+        file,
+        kind === 'logo' ? 640 : 1280,
+        kind === 'logo' ? 240 : 720
+      );
+      const res = await apiFetch<{
+        status: QuickJoinModStatus;
+        logoPreviewUrl?: string | null;
+        menuBgPreviewUrl?: string | null;
+      }>(`/api/servers/${server.id}/quick-join-mod/asset/${kind}`, {
+        method: 'POST',
+        body: JSON.stringify({ dataUrl }),
+      });
+      setQjmStatus(res.status);
+      setQjmLogoUrl(res.logoPreviewUrl || null);
+      setQjmBgUrl(res.menuBgPreviewUrl || null);
+      onNotify(
+        kind === 'logo'
+          ? 'Uploaded custom menu logo. Click Rebuild & bump version to pack it into the mod.'
+          : 'Uploaded custom menu background. Click Rebuild & bump version to pack it into the mod.'
+      );
+    } catch (err: any) {
+      setQjmError(err.message);
+      onNotify(err.message, 'error');
+    } finally {
+      setQjmBusy(false);
+    }
+  };
+
+  const handleClearQjmAsset = async (kind: 'logo' | 'menu-bg') => {
+    setQjmBusy(true);
+    try {
+      const res = await apiFetch<{
+        status: QuickJoinModStatus;
+        logoPreviewUrl?: string | null;
+        menuBgPreviewUrl?: string | null;
+      }>(`/api/servers/${server.id}/quick-join-mod/asset/${kind}`, { method: 'DELETE' });
+      setQjmStatus(res.status);
+      setQjmLogoUrl(res.logoPreviewUrl || null);
+      setQjmBgUrl(res.menuBgPreviewUrl || null);
+      onNotify(`Removed custom ${kind === 'logo' ? 'menu logo' : 'menu background'}.`);
+    } catch (err: any) {
+      onNotify(err.message, 'error');
+    } finally {
+      setQjmBusy(false);
+    }
+  };
 
   const applyPlayitAddress = () => {
     const first = playit?.tunnels?.[0]?.address || playit?.publicAddresses?.[0] || '';
@@ -115,6 +228,11 @@ export default function PlayitView({
             host: qjmHost.trim(),
             port: Number(qjmPort) || server.port || 7777,
             showAddress: qjmShowAddr,
+            autoSelectFirstPlayer: qjmAutoSelect,
+            buttonPosition: qjmPos,
+            fontStyle: qjmFont,
+            logoText: qjmLogoText.trim(),
+            menuTint: qjmMenuTint.trim(),
             includePassword: qjmIncludePw,
             password: qjmPassword,
             forceRebuild,
@@ -882,6 +1000,113 @@ export default function PlayitView({
                   />
                   Auto-fill server password
                 </label>
+                <label className="inline-flex items-center gap-2 cursor-pointer text-emerald-700 dark:text-emerald-300 font-medium">
+                  <input
+                    type="checkbox"
+                    checked={qjmAutoSelect}
+                    onChange={(e) => setQjmAutoSelect(e.target.checked)}
+                    className="rounded"
+                  />
+                  Auto-select first character (skip Player Select / SSC)
+                </label>
+              </div>
+
+              {/* Menu & Logo Customization */}
+              <div className="rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117] p-3.5 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="block">
+                    <span className="text-[11px] text-[#586058] dark:text-[#8b98a9]">Custom logo text (optional)</span>
+                    <input
+                      type="text"
+                      maxLength={32}
+                      value={qjmLogoText}
+                      onChange={(e) => setQjmLogoText(e.target.value)}
+                      placeholder="Leave blank for default logo"
+                      className="mt-1 w-full px-2.5 py-1.5 text-xs font-mono rounded-md border border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7] dark:bg-[#131922]"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="text-[11px] text-[#586058] dark:text-[#8b98a9]">Font style</span>
+                    <select
+                      value={qjmFont}
+                      onChange={(e) => setQjmFont(e.target.value as QuickJoinFontStyle)}
+                      className="mt-1 w-full px-2.5 py-1.5 text-xs rounded-md border border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7] dark:bg-[#131922]"
+                    >
+                      <option value="default">Default (Terraria Display)</option>
+                      <option value="bold">Bold (Larger Header)</option>
+                      <option value="classic">Classic (Smaller Clean)</option>
+                      <option value="compact">Compact (Sharp Sans)</option>
+                    </select>
+                  </label>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7] dark:bg-[#131922] hover:border-emerald-500 cursor-pointer">
+                    <Upload className="w-3 h-3" />
+                    {qjmLogoUrl ? 'Replace logo image' : 'Upload logo image'}
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) void handleUploadQjmAsset('logo', f);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                  {qjmLogoUrl && (
+                    <button
+                      type="button"
+                      onClick={() => void handleClearQjmAsset('logo')}
+                      className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-rose-600 dark:text-rose-300 border border-rose-500/30 hover:bg-rose-500/10 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" /> Clear logo
+                    </button>
+                  )}
+
+                  <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7] dark:bg-[#131922] hover:border-emerald-500 cursor-pointer">
+                    <Upload className="w-3 h-3" />
+                    {qjmBgUrl ? 'Replace menu bg' : 'Upload menu bg'}
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) void handleUploadQjmAsset('menu-bg', f);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                  {qjmBgUrl && (
+                    <button
+                      type="button"
+                      onClick={() => void handleClearQjmAsset('menu-bg')}
+                      className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-rose-600 dark:text-rose-300 border border-rose-500/30 hover:bg-rose-500/10 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" /> Clear bg
+                    </button>
+                  )}
+
+                  <label className="inline-flex items-center gap-1.5 ml-auto text-[11px] text-[#586058] dark:text-[#8b98a9]">
+                    Menu tint
+                    <input
+                      type="color"
+                      value={qjmMenuTint || '#12061e'}
+                      onChange={(e) => setQjmMenuTint(e.target.value)}
+                      className="w-6 h-6 rounded border border-white/10 cursor-pointer bg-transparent"
+                    />
+                    {qjmMenuTint && (
+                      <button
+                        type="button"
+                        onClick={() => setQjmMenuTint('')}
+                        className="text-[10px] underline cursor-pointer"
+                      >
+                        clear
+                      </button>
+                    )}
+                  </label>
+                </div>
               </div>
 
               {qjmIncludePw && (
@@ -928,33 +1153,95 @@ export default function PlayitView({
               </div>
             </div>
 
-            {/* Live Button Preview */}
-            <div className="lg:col-span-2 flex flex-col items-center justify-center rounded-xl border border-white/10 bg-[#0b1019] p-6 space-y-3">
-              <span className="text-[11px] font-mono text-slate-400">Main menu preview</span>
+            {/* Visual 16:9 Interactive Menu Position Picker & Live Preview */}
+            <div className="lg:col-span-2 flex flex-col justify-center rounded-xl border border-white/10 bg-[#0b1019] p-4 space-y-3">
+              <div className="flex items-center justify-between text-[11px] font-mono text-slate-400">
+                <span>Click a spot to place the button</span>
+                <span className="text-emerald-400">{POS_OPTIONS.find((p) => p.id === qjmPos)?.label}</span>
+              </div>
               <div
-                className="relative w-full max-w-[300px] px-6 py-4 text-center select-none transition-transform duration-150 hover:scale-[1.03]"
+                className="relative w-full aspect-video rounded-lg overflow-hidden border border-white/15 select-none"
                 style={{
-                  background: 'linear-gradient(180deg, rgba(16,48,42,0.96) 0%, rgba(7,16,24,0.98) 100%)',
-                  border: '3px solid #ffd048',
-                  boxShadow:
-                    '0 0 0 2px rgba(36,232,152,0.35), 0 0 22px rgba(255,208,72,0.28), 0 0 38px rgba(64,224,255,0.18)',
+                  background: qjmBgUrl
+                    ? `center / cover no-repeat url(${qjmBgUrl})`
+                    : 'linear-gradient(180deg, #1b1734 0%, #4b2b4a 52%, #1d2629 100%)',
                 }}
               >
-                <span className="absolute -top-1 -left-1 w-2 h-2 bg-amber-300" />
-                <span className="absolute -top-1 -right-1 w-2 h-2 bg-amber-300" />
-                <span className="absolute -bottom-1 -left-1 w-2 h-2 bg-amber-300" />
-                <span className="absolute -bottom-1 -right-1 w-2 h-2 bg-amber-300" />
-                <div className="font-display text-lg font-bold tracking-wide text-amber-200 drop-shadow">
-                  {qjmLabel.trim() || `JOIN ${(server.name || 'SERVER').toUpperCase()}`}
+                {qjmMenuTint && (
+                  <div
+                    className="absolute inset-0 pointer-events-none"
+                    style={{ backgroundColor: qjmMenuTint, opacity: 0.45 }}
+                  />
+                )}
+
+                {/* Mock Logo Area */}
+                <div className="absolute top-[11%] left-1/2 -translate-x-1/2 text-center pointer-events-none max-w-[60%]">
+                  {qjmLogoUrl ? (
+                    <img
+                      src={qjmLogoUrl}
+                      alt="Logo preview"
+                      className="max-h-10 mx-auto object-contain rounded border border-purple-400/50 bg-[#060a12]/80 px-2 py-0.5"
+                    />
+                  ) : qjmLogoText.trim() ? (
+                    <div className="px-2.5 py-0.5 bg-[#060a12]/85 border-b-2 border-emerald-400 text-[11px] font-display font-bold text-amber-200 whitespace-nowrap">
+                      {qjmLogoText.trim()}
+                    </div>
+                  ) : (
+                    <div className="text-[11px] font-display font-bold tracking-wider text-white/45">TERRARIA</div>
+                  )}
                 </div>
-                <div className="mt-0.5 text-[11px] font-mono text-emerald-300 truncate">
-                  {qjmShowAddr
-                    ? `${qjmHost.trim() || 'your-server.ply.gg'}:${qjmPort || server.port || 7777}`
-                    : 'Click to auto-connect'}
+
+                {/* Mock Menu Column */}
+                <div className="absolute top-[36%] left-1/2 -translate-x-1/2 flex flex-col items-center gap-0.5 text-[7px] text-white/45 pointer-events-none">
+                  <span>Single Player</span>
+                  <span>Multiplayer</span>
+                  <span>Workshop</span>
+                  <span>Settings</span>
+                  <span>Exit</span>
                 </div>
+
+                {/* 8 Clickable Snap Positions */}
+                {POS_OPTIONS.map((opt) => {
+                  const selected = qjmPos === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      title={opt.label}
+                      onClick={() => setQjmPos(opt.id)}
+                      style={opt.style}
+                      className={`absolute transition-all cursor-pointer ${
+                        selected
+                          ? 'z-10 px-2 py-1 text-center'
+                          : 'w-4 h-4 rounded-sm border border-white/35 bg-white/10 hover:bg-emerald-400/40 hover:border-emerald-300'
+                      }`}
+                    >
+                      {selected && (
+                        <div
+                          className="relative px-2 py-1 text-center whitespace-nowrap"
+                          style={{
+                            background: 'linear-gradient(180deg, rgba(16,48,42,0.96) 0%, rgba(7,16,24,0.98) 100%)',
+                            border: '2px solid #ffd048',
+                            boxShadow:
+                              '0 0 10px rgba(255,208,72,0.45), 0 0 16px rgba(138,56,255,0.35)',
+                          }}
+                        >
+                          <div className="font-display text-[8px] font-bold tracking-wide text-amber-200">
+                            {qjmLabel.trim() || 'JOIN SERVER'}
+                          </div>
+                          {qjmShowAddr && (
+                            <div className="text-[6px] font-mono text-emerald-300 truncate max-w-[90px]">
+                              {qjmHost.trim() || 'server.ply.gg'}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
-              <p className="text-[11px] text-slate-500 text-center max-w-[260px]">
-                In-game adds an animated gold/emerald/cyan halo, diagonal shimmer sweep, hover zoom, and Terraria menu sounds.
+              <p className="text-[11px] text-slate-500 text-center">
+                Clicking in-game unleashes a spreading <span className="text-purple-300">Corruption + RGB glitch</span> rift takeover{qjmAutoSelect ? ', auto-picks your first character,' : ''} and connects immediately.
               </p>
             </div>
           </div>

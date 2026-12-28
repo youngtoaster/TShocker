@@ -587,9 +587,6 @@ export function repairServerModsFromCache(serverId: string): {
     pack.updatedAt = new Date().toISOString();
   }
 
-  if (enabledNames.size > 0) {
-    fs.writeFileSync(path.join(modsDir, 'enabled.json'), JSON.stringify(Array.from(enabledNames), null, 2), 'utf8');
-  }
   writeInstalledModpacks(serverId, list);
   return { replaced, kept, modsDir };
 }
@@ -789,10 +786,21 @@ export async function startInstallOrUpdateModpackJob(
         missingIds.push(...stillMissing);
       }
 
-      // Step 3: Write tModLoader install.txt + enabled.json
+      // Step 3: Write tModLoader install.txt only — NEVER overwrite enabled.json so existing mod on/off choices are preserved!
       const modInternalNames = installedFiles.map((f) => f.replace(/\.tmod$/i, ''));
-      fs.writeFileSync(path.join(modsDir, 'enabled.json'), JSON.stringify(modInternalNames, null, 2), 'utf8');
       fs.writeFileSync(path.join(modsDir, 'install.txt'), mods.map((m) => m.id).join('\n'), 'utf8');
+      const enabledPath = path.join(modsDir, 'enabled.json');
+      let existingEnabledLower = new Set<string>();
+      try {
+        if (fs.existsSync(enabledPath)) {
+          const parsed = JSON.parse(fs.readFileSync(enabledPath, 'utf8'));
+          if (Array.isArray(parsed)) {
+            existingEnabledLower = new Set(parsed.map((n) => String(n).toLowerCase()));
+          }
+        }
+      } catch {}
+      const alreadyActive =
+        modInternalNames.length > 0 && modInternalNames.some((n) => existingEnabledLower.has(n.toLowerCase()));
 
       // Step 4: Save installed modpack manifest
       const current = readInstalledModpacks(server.id).filter((r) => r.id !== modpack.id);
@@ -815,7 +823,7 @@ export async function startInstallOrUpdateModpackJob(
           timeUpdated: m.timeUpdated,
           fileSize: m.fileSize,
         })),
-        active: true,
+        active: alreadyActive,
         updateAvailable: false,
       };
       // Deactivate previous active pack on this server

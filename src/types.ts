@@ -303,6 +303,18 @@ export interface SystemInfo {
   runningServers: string[];
 }
 
+export type QuickJoinButtonPosition =
+  | 'bottom-center'
+  | 'top-center'
+  | 'top-left'
+  | 'top-right'
+  | 'center-left'
+  | 'center-right'
+  | 'bottom-left'
+  | 'bottom-right';
+
+export type QuickJoinFontStyle = 'default' | 'bold' | 'classic' | 'compact';
+
 export interface QuickJoinModConfig {
   enabled: boolean;
   label: string;
@@ -311,6 +323,13 @@ export interface QuickJoinModConfig {
   password: string;
   includePassword: boolean;
   showAddress: boolean;
+  autoSelectFirstPlayer: boolean;
+  buttonPosition: QuickJoinButtonPosition;
+  fontStyle: QuickJoinFontStyle;
+  logoText: string;
+  hasLogoImage: boolean;
+  hasMenuBgImage: boolean;
+  menuTint: string;
   version: string;
   lastBuiltAt: string | null;
   lastBuiltHash: string;

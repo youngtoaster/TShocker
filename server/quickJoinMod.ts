@@ -1,10 +1,23 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { getDotnetDir, getEngineDir, getServerDir } from './paths.ts';
 import { processManager } from './processManager.ts';
 import { ensureDotnetMajorInstalled } from './updater.ts';
 import type { ServerInstance } from './store.ts';
+
+export type QuickJoinButtonPosition =
+  | 'bottom-center'
+  | 'top-center'
+  | 'top-left'
+  | 'top-right'
+  | 'center-left'
+  | 'center-right'
+  | 'bottom-left'
+  | 'bottom-right';
+
+export type QuickJoinFontStyle = 'default' | 'bold' | 'classic' | 'compact';
 
 export interface QuickJoinModConfig {
   enabled: boolean;
@@ -14,6 +27,13 @@ export interface QuickJoinModConfig {
   password: string;
   includePassword: boolean;
   showAddress: boolean;
+  autoSelectFirstPlayer: boolean;
+  buttonPosition: QuickJoinButtonPosition;
+  fontStyle: QuickJoinFontStyle;
+  logoText: string;
+  hasLogoImage: boolean;
+  hasMenuBgImage: boolean;
+  menuTint: string;
   version: string;
   lastBuiltAt: string | null;
   lastBuiltHash: string;
@@ -32,9 +52,81 @@ export interface QuickJoinModStatus {
 }
 
 const MOD_INTERNAL_NAME = 'QuickJoinServer';
+const VALID_POSITIONS = new Set<QuickJoinButtonPosition>([
+  'bottom-center',
+  'top-center',
+  'top-left',
+  'top-right',
+  'center-left',
+  'center-right',
+  'bottom-left',
+  'bottom-right',
+]);
+const VALID_FONTS = new Set<QuickJoinFontStyle>(['default', 'bold', 'classic', 'compact']);
 
 function configFilePath(serverDir: string): string {
   return path.join(serverDir, 'quick-join-mod.json');
+}
+
+function assetsDirPath(serverDir: string): string {
+  return path.join(serverDir, 'quick-join-assets');
+}
+
+export function getQuickJoinAssetPath(serverId: string, kind: 'logo' | 'menu-bg'): string {
+  return path.join(assetsDirPath(getServerDir(serverId)), kind === 'logo' ? 'logo.png' : 'menu-bg.png');
+}
+
+function fileHash(filePath: string): string {
+  try {
+    if (!fs.existsSync(filePath)) return '';
+    return crypto.createHash('sha1').update(fs.readFileSync(filePath)).digest('hex').slice(0, 12);
+  } catch {
+    return '';
+  }
+}
+
+export function saveQuickJoinAsset(server: ServerInstance, kind: 'logo' | 'menu-bg', dataUrl: string): { ok: boolean; error?: string } {
+  const m = String(dataUrl || '').match(/^data:image\/png;base64,([A-Za-z0-9+/=]+)$/);
+  if (!m) {
+    return { ok: false, error: 'Image must be a valid PNG data URL.' };
+  }
+  const buf = Buffer.from(m[1], 'base64');
+  if (buf.length < 24 || buf.length > 3 * 1024 * 1024) {
+    return { ok: false, error: 'Image size must be under 3 MB.' };
+  }
+  // Check PNG signature
+  if (buf[0] !== 0x89 || buf[1] !== 0x50 || buf[2] !== 0x4e || buf[3] !== 0x47) {
+    return { ok: false, error: 'Uploaded file is not a valid PNG image.' };
+  }
+  const serverDir = getServerDir(server.id);
+  fs.mkdirSync(assetsDirPath(serverDir), { recursive: true });
+  fs.writeFileSync(getQuickJoinAssetPath(server.id, kind), buf);
+  const cfg = readQuickJoinConfig(server);
+  if (kind === 'logo') cfg.hasLogoImage = true;
+  else cfg.hasMenuBgImage = true;
+  writeQuickJoinConfig(serverDir, cfg);
+  return { ok: true };
+}
+
+export function removeQuickJoinAsset(server: ServerInstance, kind: 'logo' | 'menu-bg') {
+  const p = getQuickJoinAssetPath(server.id, kind);
+  try { if (fs.existsSync(p)) fs.unlinkSync(p); } catch {}
+  const serverDir = getServerDir(server.id);
+  const cfg = readQuickJoinConfig(server);
+  if (kind === 'logo') cfg.hasLogoImage = false;
+  else cfg.hasMenuBgImage = false;
+  writeQuickJoinConfig(serverDir, cfg);
+}
+
+export function readQuickJoinAssetDataUrl(server: ServerInstance, kind: 'logo' | 'menu-bg'): string | null {
+  try {
+    const p = getQuickJoinAssetPath(server.id, kind);
+    if (!fs.existsSync(p)) return null;
+    const b64 = fs.readFileSync(p).toString('base64');
+    return `data:image/png;base64,${b64}`;
+  } catch {
+    return null;
+  }
 }
 
 function defaultConfig(server: ServerInstance): QuickJoinModConfig {
@@ -47,6 +139,13 @@ function defaultConfig(server: ServerInstance): QuickJoinModConfig {
     password: '',
     includePassword: false,
     showAddress: true,
+    autoSelectFirstPlayer: false,
+    buttonPosition: 'bottom-center',
+    fontStyle: 'default',
+    logoText: '',
+    hasLogoImage: false,
+    hasMenuBgImage: false,
+    menuTint: '',
     version: '1.0.0',
     lastBuiltAt: null,
     lastBuiltHash: '',
@@ -61,13 +160,25 @@ function bumpPatchVersion(ver: string): string {
   return `${major}.${minor}.${patch + 1}`;
 }
 
-function configHash(cfg: Pick<QuickJoinModConfig, 'label' | 'host' | 'port' | 'password' | 'includePassword' | 'showAddress'>): string {
+function normalizeHexColor(val: string): string {
+  const clean = String(val || '').trim();
+  return /^#[0-9a-fA-F]{6}$/.test(clean) ? clean.toLowerCase() : '';
+}
+
+function configHash(serverId: string, cfg: QuickJoinModConfig): string {
   return JSON.stringify({
     label: cfg.label,
     host: cfg.host,
     port: cfg.port,
     password: cfg.includePassword ? cfg.password : '',
     showAddress: cfg.showAddress,
+    autoSelectFirstPlayer: cfg.autoSelectFirstPlayer,
+    buttonPosition: cfg.buttonPosition,
+    fontStyle: cfg.fontStyle,
+    logoText: cfg.logoText,
+    menuTint: cfg.menuTint,
+    logoHash: cfg.hasLogoImage ? fileHash(getQuickJoinAssetPath(serverId, 'logo')) : '',
+    bgHash: cfg.hasMenuBgImage ? fileHash(getQuickJoinAssetPath(serverId, 'menu-bg')) : '',
   });
 }
 
@@ -99,14 +210,25 @@ export function readQuickJoinConfig(server: ServerInstance): QuickJoinModConfig 
   try {
     if (fs.existsSync(file)) {
       const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const pos = VALID_POSITIONS.has(raw.buttonPosition) ? raw.buttonPosition : base.buttonPosition;
+      const font = VALID_FONTS.has(raw.fontStyle) ? raw.fontStyle : base.fontStyle;
       return {
         ...base,
         ...raw,
         port: Number(raw.port) || base.port,
+        buttonPosition: pos,
+        fontStyle: font,
+        logoText: String(raw.logoText || '').replace(/[^\x20-\x7E]/g, '').trim().slice(0, 32),
+        menuTint: normalizeHexColor(raw.menuTint),
+        autoSelectFirstPlayer: Boolean(raw.autoSelectFirstPlayer),
+        hasLogoImage: fs.existsSync(getQuickJoinAssetPath(server.id, 'logo')),
+        hasMenuBgImage: fs.existsSync(getQuickJoinAssetPath(server.id, 'menu-bg')),
         version: /^\d+\.\d+\.\d+$/.test(String(raw.version || '')) ? String(raw.version) : '1.0.0',
       };
     }
   } catch {}
+  base.hasLogoImage = fs.existsSync(getQuickJoinAssetPath(server.id, 'logo'));
+  base.hasMenuBgImage = fs.existsSync(getQuickJoinAssetPath(server.id, 'menu-bg'));
   return base;
 }
 
@@ -153,7 +275,7 @@ export function getQuickJoinModStatus(server: ServerInstance, lastBuildError = '
   const enabledInJson = enabledList.includes(MOD_INTERNAL_NAME);
   const serverRunning = processManager.isRunning(server.id);
   const supported = server.engine === 'tmodloader';
-  const currentHash = configHash(cfg);
+  const currentHash = configHash(server.id, cfg);
   const dirty = cfg.enabled && (!tmodExists || currentHash !== cfg.lastBuiltHash);
 
   return {
@@ -171,11 +293,23 @@ export function getQuickJoinModStatus(server: ServerInstance, lastBuildError = '
   };
 }
 
-function generateQuickJoinSource(cfg: QuickJoinModConfig): { buildTxt: string; sourceCs: string } {
+function hexToRgb(hex: string): [number, number, number] {
+  if (!/^#[0-9a-fA-F]{6}$/.test(hex)) return [0, 0, 0];
+  return [
+    Number.parseInt(hex.slice(1, 3), 16),
+    Number.parseInt(hex.slice(3, 5), 16),
+    Number.parseInt(hex.slice(5, 7), 16),
+  ];
+}
+
+function generateQuickJoinSource(cfg: QuickJoinModConfig, hasLogoFile: boolean, hasBgFile: boolean): { buildTxt: string; sourceCs: string } {
   const safeLabel = (cfg.label || 'JOIN SERVER').replace(/[^\x20-\x7E]/g, '').trim() || 'JOIN SERVER';
+  const safeLogoText = (cfg.logoText || '').replace(/[^\x20-\x7E]/g, '').trim().slice(0, 32);
   const safeHost = (cfg.host || '127.0.0.1').trim();
   const safePort = Number.isInteger(cfg.port) && cfg.port >= 1 && cfg.port <= 65535 ? cfg.port : 7777;
   const safePassword = cfg.includePassword ? cfg.password || '' : '';
+  const hasTint = /^#[0-9a-fA-F]{6}$/.test(cfg.menuTint);
+  const [tintR, tintG, tintB] = hexToRgb(cfg.menuTint);
 
   const buildTxt = [
     `displayName = Quick Join: ${safeLabel}`,
@@ -187,6 +321,8 @@ function generateQuickJoinSource(cfg: QuickJoinModConfig): { buildTxt: string; s
   ].join('\n');
 
   const sourceCs = `using System;
+using System.Collections;
+using System.IO;
 using System.Reflection;
 using Terraria;
 using Terraria.Audio;
@@ -199,15 +335,36 @@ namespace ${MOD_INTERNAL_NAME}
 {
     public class ${MOD_INTERNAL_NAME} : Mod
     {
+        public static byte[] ReadEmbedded(string name)
+        {
+            try
+            {
+                var mod = ModContent.GetInstance<${MOD_INTERNAL_NAME}>();
+                if (mod != null && mod.FileExists(name))
+                    return mod.GetFileBytes(name);
+            }
+            catch { }
+            return null;
+        }
     }
 
     public class QuickJoinSystem : ModSystem
     {
         private const string ButtonLabel = ${csStringLiteral(safeLabel)};
+        private const string LogoText = ${csStringLiteral(safeLogoText)};
         private const string TargetHost = ${csStringLiteral(safeHost)};
         private const int TargetPort = ${safePort};
         private const string TargetPassword = ${csStringLiteral(safePassword)};
+        private const string ButtonPos = ${csStringLiteral(cfg.buttonPosition)};
+        private const string FontStyle = ${csStringLiteral(cfg.fontStyle)};
         private const bool ShowAddress = ${cfg.showAddress ? 'true' : 'false'};
+        private const bool AutoSelectFirst = ${cfg.autoSelectFirstPlayer ? 'true' : 'false'};
+        private const bool HasLogoImg = ${hasLogoFile ? 'true' : 'false'};
+        private const bool HasMenuBgImg = ${hasBgFile ? 'true' : 'false'};
+        private const bool HasMenuTint = ${hasTint ? 'true' : 'false'};
+        private const int TintR = ${tintR};
+        private const int TintG = ${tintG};
+        private const int TintB = ${tintB};
 
         private static QuickJoinSystem _instance;
 
@@ -218,12 +375,19 @@ namespace ${MOD_INTERNAL_NAME}
         private float _hoverScale = 1f;
         private bool _initAttempted;
         private bool _initOk;
+        private bool _texturesAttempted;
+        private object _customLogoTex;
+        private int _logoW;
+        private int _logoH;
+        private object _customBgTex;
+        private int _bgW;
+        private int _bgH;
 
-        // Cinematic liquid-leak transition state
-        private int _leakPhase; // 0 = idle, 1 = leaking out over menu, 2 = fading out onto char select
+        // Corruption Spread + Glitch takeover state
+        private int _leakPhase; // 0 = idle, 1 = corruption spreading, 2 = fade out
         private float _leakTimer;
-        private const float LeakDuration = 0.88f;
-        private const float FadeOutDuration = 0.32f;
+        private const float LeakDuration = 0.96f;
+        private const float FadeOutDuration = 0.34f;
         private int _originLeft;
         private int _originTop;
         private int _originW;
@@ -232,8 +396,9 @@ namespace ${MOD_INTERNAL_NAME}
         private float[] _dripSpeeds;
         private float[] _topOffsets;
         private float[] _sideOffsets;
-        private const int DripColumns = 40;
-        private const int SideRows = 24;
+        private const int DripColumns = 48;
+        private const int SideRows = 28;
+        private Random _glitchRng = new Random(9021);
 
         // Cached reflection members (zero compile-time FNA/ReLogic/TerrariaHooks refs)
         private object _pixelTex;
@@ -245,6 +410,7 @@ namespace ${MOD_INTERNAL_NAME}
         private MethodInfo _sbBegin;
         private MethodInfo _sbEnd;
         private MethodInfo _sbDrawRect;
+        private MethodInfo _sbDrawCustom;
         private MethodInfo _fontMeasure;
         private MethodInfo _drawTextShadow;
         private MethodInfo _drawCursor;
@@ -252,6 +418,12 @@ namespace ${MOD_INTERNAL_NAME}
         private MethodInfo _drawThickCursor;
         private int _drawThickCursorParamCount;
         private MethodInfo _loadPlayers;
+        private MethodInfo _selectPlayer;
+        private MemberInfo _playerListMember;
+        private MethodInfo _texFromStream;
+        private PropertyInfo _texWidth;
+        private PropertyInfo _texHeight;
+        private object _graphicsDevice;
         private object _blendAlpha;
         private object _samplerPoint;
         private object _sortDeferred;
@@ -265,6 +437,10 @@ namespace ${MOD_INTERNAL_NAME}
         private object _goldColor;
         private object _emeraldColor;
         private object _cyanColor;
+        private object _corruptPurple;
+        private object _corruptMagenta;
+        private object _corruptDeep;
+        private object _corruptVoid;
         private MethodInfo _colorLerp;
         private MethodInfo _colorMul;
         private MethodInfo _playSound;
@@ -293,29 +469,46 @@ namespace ${MOD_INTERNAL_NAME}
             MethodInfo drawMenu = typeof(Main).GetMethod(
                 "DrawMenu",
                 BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-            if (drawMenu == null)
-                return;
+            if (drawMenu != null)
+            {
+                ParameterInfo[] ps = drawMenu.GetParameters();
+                if (ps.Length == 1)
+                {
+                    Type gameTimeType = ps[0].ParameterType;
+                    Type origType = typeof(Action<,>).MakeGenericType(typeof(Main), gameTimeType);
+                    Type hookType = typeof(Action<,,>).MakeGenericType(origType, typeof(Main), gameTimeType);
+                    MethodInfo genericHook = typeof(QuickJoinSystem)
+                        .GetMethod(nameof(OnDrawMenuTyped), BindingFlags.Static | BindingFlags.NonPublic)
+                        .MakeGenericMethod(gameTimeType);
+                    Delegate hook = Delegate.CreateDelegate(hookType, null, genericHook);
+                    MonoModHooks.Add(drawMenu, hook);
+                }
+            }
 
-            ParameterInfo[] ps = drawMenu.GetParameters();
-            if (ps.Length != 1)
-                return;
-
-            Type gameTimeType = ps[0].ParameterType;
-            Type origType = typeof(Action<,>).MakeGenericType(typeof(Main), gameTimeType);
-            Type hookType = typeof(Action<,,>).MakeGenericType(origType, typeof(Main), gameTimeType);
-
-            MethodInfo genericHook = typeof(QuickJoinSystem)
-                .GetMethod(nameof(OnDrawMenuTyped), BindingFlags.Static | BindingFlags.NonPublic)
-                .MakeGenericMethod(gameTimeType);
-
-            // Real static delegate (Target == null) required by MonoMod.RuntimeDetour.Hook
-            Delegate hook = Delegate.CreateDelegate(hookType, null, genericHook);
-            MonoModHooks.Add(drawMenu, hook);
+            if (HasMenuBgImg || HasMenuTint)
+            {
+                MethodInfo drawBg = typeof(Main).GetMethod(
+                    "DrawBG",
+                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                if (drawBg != null && drawBg.GetParameters().Length == 0)
+                {
+                    MethodInfo bgHookMethod = typeof(QuickJoinSystem)
+                        .GetMethod(nameof(OnDrawBGTyped), BindingFlags.Static | BindingFlags.NonPublic);
+                    Delegate bgHook = Delegate.CreateDelegate(typeof(Action<Action<Main>, Main>), null, bgHookMethod);
+                    MonoModHooks.Add(drawBg, bgHook);
+                }
+            }
         }
 
         public override void Unload()
         {
             _instance = null;
+        }
+
+        private static void OnDrawBGTyped(Action<Main> orig, Main self)
+        {
+            orig(self);
+            _instance?.HandleAfterDrawBG();
         }
 
         private static void OnDrawMenuTyped<TGameTime>(Action<Main, TGameTime> orig, Main self, TGameTime gameTime)
@@ -349,6 +542,7 @@ namespace ${MOD_INTERNAL_NAME}
                 Type matrixT = fna.GetType("Microsoft.Xna.Framework.Matrix");
                 Type sbT = fna.GetType("Microsoft.Xna.Framework.Graphics.SpriteBatch");
                 Type texT = fna.GetType("Microsoft.Xna.Framework.Graphics.Texture2D");
+                Type gdT = fna.GetType("Microsoft.Xna.Framework.Graphics.GraphicsDevice");
                 Type sortT = fna.GetType("Microsoft.Xna.Framework.Graphics.SpriteSortMode");
                 Type blendT = fna.GetType("Microsoft.Xna.Framework.Graphics.BlendState");
                 Type samplerT = fna.GetType("Microsoft.Xna.Framework.Graphics.SamplerState");
@@ -363,7 +557,6 @@ namespace ${MOD_INTERNAL_NAME}
                 _spriteBatchMember = FindStaticMember(typeof(Main), "spriteBatch");
                 _uiScaleMatrixMember = FindStaticMember(typeof(Main), "UIScaleMatrix");
 
-                // Resolve SpriteBatch.Begin(sort, blend, sampler, depth, rast, effect, matrix)
                 if (sortT != null && blendT != null && samplerT != null && depthT != null && rastT != null && effT != null && matrixT != null)
                 {
                     _sbBegin = sbT.GetMethod("Begin", new[] { sortT, blendT, samplerT, depthT, rastT, effT, matrixT });
@@ -374,6 +567,17 @@ namespace ${MOD_INTERNAL_NAME}
                 }
 
                 _sbDrawRect = sbT.GetMethod("Draw", new[] { texT, rectT, colorT });
+                _sbDrawCustom = _sbDrawRect;
+                if (gdT != null)
+                {
+                    _texFromStream = texT.GetMethod("FromStream", new[] { gdT, typeof(Stream) });
+                    _texWidth = texT.GetProperty("Width");
+                    _texHeight = texT.GetProperty("Height");
+                    object gdm = ReadStaticMember(FindStaticMember(typeof(Main), "graphics"));
+                    if (gdm != null)
+                        _graphicsDevice = gdm.GetType().GetProperty("GraphicsDevice")?.GetValue(gdm);
+                }
+
                 _fontMeasure = fontT.GetMethod("MeasureString", new[] { typeof(string) });
                 _drawTextShadow = typeof(ChatManager).GetMethod(
                     "DrawColorCodedStringWithShadow",
@@ -389,9 +593,13 @@ namespace ${MOD_INTERNAL_NAME}
                 _vec2Y = vec2T.GetField("Y", BindingFlags.Instance | BindingFlags.Public);
                 _zeroVec2 = ReadStaticMember(FindStaticMember(vec2T, "Zero"));
                 _whiteColor = ReadStaticMember(FindStaticMember(colorT, "White"));
-                _goldColor = _colorCtor.Invoke(new object[] { 255, 208, 72, 255 });
-                _emeraldColor = _colorCtor.Invoke(new object[] { 36, 232, 152, 255 });
+                _goldColor = _colorCtor.Invoke(new object[] { 255, 210, 76, 255 });
+                _emeraldColor = _colorCtor.Invoke(new object[] { 38, 232, 152, 255 });
                 _cyanColor = _colorCtor.Invoke(new object[] { 64, 224, 255, 255 });
+                _corruptPurple = _colorCtor.Invoke(new object[] { 138, 56, 255, 255 });
+                _corruptMagenta = _colorCtor.Invoke(new object[] { 224, 68, 255, 255 });
+                _corruptDeep = _colorCtor.Invoke(new object[] { 42, 14, 68, 255 });
+                _corruptVoid = _colorCtor.Invoke(new object[] { 8, 4, 14, 255 });
                 _colorLerp = colorT.GetMethod("Lerp", new[] { colorT, colorT, typeof(float) });
                 _colorMul = colorT.GetMethod("op_Multiply", new[] { colorT, typeof(float) });
 
@@ -409,9 +617,7 @@ namespace ${MOD_INTERNAL_NAME}
                     }
                 }
 
-                _initOk = _spriteBatchMember != null && _sbDrawRect != null && _fontMeasure != null && _drawTextShadow != null && _rectCtor != null && _vec2Ctor != null && _colorCtor != null && _colorLerp != null && _colorMul != null;
-
-                // Optional: keep Terraria software cursor drawn ON TOP of our button
+                _playerListMember = FindStaticMember(typeof(Main), "PlayerList");
                 foreach (MethodInfo m in typeof(Main).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic))
                 {
                     if (m.Name == "DrawCursor")
@@ -442,9 +648,12 @@ namespace ${MOD_INTERNAL_NAME}
                     {
                         _loadPlayers = m;
                     }
+                    else if (m.Name == "SelectPlayer" && m.GetParameters().Length == 1)
+                    {
+                        _selectPlayer = m;
+                    }
                 }
 
-                // Precompute seeded organic leak offsets so animation is smooth & deterministic
                 _dripOffsets = new float[DripColumns];
                 _dripSpeeds = new float[DripColumns];
                 _topOffsets = new float[DripColumns];
@@ -453,21 +662,96 @@ namespace ${MOD_INTERNAL_NAME}
                 for (int i = 0; i < DripColumns; i++)
                 {
                     float distFromCenter = Math.Abs((i + 0.5f) / DripColumns - 0.5f) * 2f;
-                    _dripOffsets[i] = (float)(rng.NextDouble() * 0.22) + distFromCenter * 0.14f;
-                    _dripSpeeds[i] = 0.85f + (float)(rng.NextDouble() * 0.55);
-                    _topOffsets[i] = (float)(rng.NextDouble() * 0.25) + distFromCenter * 0.12f;
+                    _dripOffsets[i] = (float)(rng.NextDouble() * 0.24) + distFromCenter * 0.14f;
+                    _dripSpeeds[i] = 0.85f + (float)(rng.NextDouble() * 0.65);
+                    _topOffsets[i] = (float)(rng.NextDouble() * 0.24) + distFromCenter * 0.12f;
                 }
                 for (int i = 0; i < SideRows; i++)
-                {
                     _sideOffsets[i] = (float)(rng.NextDouble() * 0.22);
-                }
 
+                _initOk = _spriteBatchMember != null && _sbDrawRect != null && _fontMeasure != null && _drawTextShadow != null && _rectCtor != null && _vec2Ctor != null && _colorCtor != null && _colorLerp != null && _colorMul != null;
                 return _initOk;
             }
             catch
             {
                 return false;
             }
+        }
+
+        private void EnsureCustomTextures()
+        {
+            if (_texturesAttempted || !_initOk || _texFromStream == null || _graphicsDevice == null)
+                return;
+            _texturesAttempted = true;
+
+            try
+            {
+                if (HasLogoImg)
+                {
+                    byte[] bytes = ${MOD_INTERNAL_NAME}.ReadEmbedded("custom-logo.bin");
+                    if (bytes != null && bytes.Length > 24)
+                    {
+                        using (var ms = new MemoryStream(bytes))
+                        {
+                            _customLogoTex = _texFromStream.Invoke(null, new object[] { _graphicsDevice, ms });
+                            if (_customLogoTex != null)
+                            {
+                                _logoW = (int)(_texWidth?.GetValue(_customLogoTex) ?? 1);
+                                _logoH = (int)(_texHeight?.GetValue(_customLogoTex) ?? 1);
+                            }
+                        }
+                    }
+                }
+                if (HasMenuBgImg)
+                {
+                    byte[] bytes = ${MOD_INTERNAL_NAME}.ReadEmbedded("custom-menu-bg.bin");
+                    if (bytes != null && bytes.Length > 24)
+                    {
+                        using (var ms = new MemoryStream(bytes))
+                        {
+                            _customBgTex = _texFromStream.Invoke(null, new object[] { _graphicsDevice, ms });
+                            if (_customBgTex != null)
+                            {
+                                _bgW = (int)(_texWidth?.GetValue(_customBgTex) ?? 1);
+                                _bgH = (int)(_texHeight?.GetValue(_customBgTex) ?? 1);
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private void HandleAfterDrawBG()
+        {
+            try
+            {
+                if (!Main.gameMenu || !EnsureGraphicsReady()) return;
+                EnsureCustomTextures();
+                object sb = ReadStaticMember(_spriteBatchMember);
+                if (sb == null) return;
+                int sw = Main.screenWidth;
+                int sh = Main.screenHeight;
+
+                if (_customBgTex != null && _bgW > 0 && _bgH > 0)
+                {
+                    float scale = Math.Max((float)sw / _bgW, (float)sh / _bgH);
+                    int dw = (int)Math.Ceiling(_bgW * scale);
+                    int dh = (int)Math.Ceiling(_bgH * scale);
+                    int dx = (sw - dw) / 2;
+                    int dy = (sh - dh) / 2;
+                    object rect = _rectCtor.Invoke(new object[] { dx, dy, dw, dh });
+                    _sbDrawCustom.Invoke(sb, new object[] { _customBgTex, rect, _whiteColor });
+                }
+
+                if (HasMenuTint)
+                {
+                    _pixelTex ??= GetAssetValue(ReadStaticMember(FindStaticMember(typeof(TextureAssets), "MagicPixel")));
+                    if (_pixelTex != null)
+                        FillRect(sb, 0, 0, sw, sh, _colorCtor.Invoke(new object[] { TintR, TintG, TintB, 115 }));
+                }
+            }
+            catch { }
         }
 
         private object GetAssetValue(object asset)
@@ -484,10 +768,10 @@ namespace ${MOD_INTERNAL_NAME}
                 {
                     _pendingJoin = false;
                     _sawCharSelect = false;
+                    _leakPhase = 0;
                     return;
                 }
 
-                // Track character select flow so clicking Back returns cleanly to normal menu
                 if (_pendingJoin)
                 {
                     if (Main.menuMode == 1)
@@ -515,8 +799,6 @@ namespace ${MOD_INTERNAL_NAME}
                     }
                 }
 
-                // Draw flashy button exclusively on the main title menu (menuMode == 0),
-                // or keep running the leak fade-out cleanly on entry to Character Select.
                 if (_leakPhase == 0 && Main.menuMode != 0)
                 {
                     _wasHovered = false;
@@ -529,6 +811,7 @@ namespace ${MOD_INTERNAL_NAME}
                     _prevMouseLeft = Main.mouseLeft;
                     return;
                 }
+                EnsureCustomTextures();
 
                 _pixelTex ??= GetAssetValue(ReadStaticMember(FindStaticMember(typeof(TextureAssets), "MagicPixel")));
                 _titleFont ??= GetAssetValue(ReadStaticMember(FindStaticMember(typeof(FontAssets), "DeathText")));
@@ -553,7 +836,7 @@ namespace ${MOD_INTERNAL_NAME}
 
                     if (_leakPhase == 1)
                     {
-                        DrawLeakOutAnimation(sb);
+                        DrawCorruptionGlitchAnimation(sb);
                     }
                     else if (_leakPhase == 2)
                     {
@@ -561,10 +844,10 @@ namespace ${MOD_INTERNAL_NAME}
                     }
                     else if (Main.menuMode == 0)
                     {
+                        DrawCustomLogoOverlay(sb);
                         DrawFlashyButton(sb);
                     }
 
-                    // Always redraw Terraria's cursor ON TOP so it never disappears behind the button or overlay
                     RedrawCursorOnTop();
                 }
                 finally
@@ -577,10 +860,68 @@ namespace ${MOD_INTERNAL_NAME}
 
                 _prevMouseLeft = Main.mouseLeft;
             }
-            catch
+            catch { }
+        }
+
+        private void DrawCustomLogoOverlay(object sb)
+        {
+            if (_customLogoTex != null && _logoW > 0 && _logoH > 0)
             {
-                // Never break the Terraria main menu
+                float maxW = Math.Min(540f, Main.screenWidth * 0.56f);
+                float maxH = 160f;
+                float scale = Math.Min(maxW / _logoW, maxH / _logoH);
+                int dw = (int)(_logoW * scale);
+                int dh = (int)(_logoH * scale);
+                int dx = (Main.screenWidth - dw) / 2;
+                int dy = 28;
+                // Soft backdrop so custom logo stands out cleanly over vanilla logo/sky
+                FillRect(sb, dx - 18, dy - 10, dw + 36, dh + 20, _colorCtor.Invoke(new object[] { 6, 10, 18, 210 }));
+                FillRect(sb, dx - 18, dy - 10, dw + 36, 2, ColorMul(_corruptPurple, 0.7f));
+                FillRect(sb, dx - 18, dy + dh + 8, dw + 36, 2, ColorMul(_emeraldColor, 0.7f));
+                object rect = _rectCtor.Invoke(new object[] { dx, dy, dw, dh });
+                _sbDrawCustom.Invoke(sb, new object[] { _customLogoTex, rect, _whiteColor });
             }
+            else if (!string.IsNullOrEmpty(LogoText))
+            {
+                object font = FontStyle == "compact" ? _subFont : _titleFont;
+                float scale = FontStyle == "bold" ? 1.15f : FontStyle == "classic" ? 0.92f : FontStyle == "compact" ? 1.85f : 1.0f;
+                Measure(font, LogoText, out float lw, out float lh);
+                float dw = lw * scale;
+                float dh = lh * scale;
+                float dx = Main.screenWidth * 0.5f - dw * 0.5f;
+                float dy = 52f;
+                FillRect(sb, (int)dx - 28, (int)dy - 12, (int)dw + 56, (int)dh + 22, _colorCtor.Invoke(new object[] { 6, 10, 18, 218 }));
+                FillRect(sb, (int)dx - 28, (int)dy + (int)dh + 8, (int)dw + 56, 3, ColorLerp(_goldColor, _emeraldColor, 0.45f));
+                DrawText(sb, font, LogoText, dx, dy, _goldColor, scale);
+            }
+        }
+
+        private bool TryAutoSelectFirstPlayer()
+        {
+            try
+            {
+                _loadPlayers?.Invoke(null, null);
+                object listObj = _playerListMember != null ? ReadStaticMember(_playerListMember) : null;
+                IList list = listObj as IList;
+                if (list == null || list.Count == 0)
+                    return false;
+                object first = list[0];
+                if (first == null)
+                    return false;
+                if (_selectPlayer != null)
+                {
+                    _selectPlayer.Invoke(null, new object[] { first });
+                    return true;
+                }
+                MethodInfo setActive = first.GetType().GetMethod("SetAsActive", Type.EmptyTypes);
+                if (setActive != null)
+                {
+                    setActive.Invoke(first, null);
+                    return true;
+                }
+            }
+            catch { }
+            return false;
         }
 
         private static void StartAutoConnect()
@@ -604,13 +945,7 @@ namespace ${MOD_INTERNAL_NAME}
             Main.menuMode = 10;
             Netplay.SetRemoteIPAsync(TargetHost, delegate
             {
-                try
-                {
-                    Netplay.StartTcpClient();
-                }
-                catch
-                {
-                }
+                try { Netplay.StartTcpClient(); } catch { }
             });
         }
 
@@ -647,26 +982,49 @@ namespace ${MOD_INTERNAL_NAME}
                 args[0] = style;
                 _playSound.Invoke(null, args);
             }
-            catch
+            catch { }
+        }
+
+        private void ComputeButtonCenter(float baseW, float baseH, out float cx, out float cy)
+        {
+            float sw = Main.screenWidth;
+            float sh = Main.screenHeight;
+            float marginX = 36f + baseW * 0.5f;
+            float marginY = 30f + baseH * 0.5f;
+
+            switch (ButtonPos)
             {
+                case "top-left": cx = marginX; cy = marginY; break;
+                case "top-right": cx = sw - marginX; cy = marginY; break;
+                case "top-center": cx = sw * 0.5f; cy = marginY; break;
+                case "center-left": cx = marginX; cy = sh * 0.5f; break;
+                case "center-right": cx = sw - marginX; cy = sh * 0.5f; break;
+                case "bottom-left": cx = marginX; cy = sh - marginY - 22f; break;
+                case "bottom-right": cx = sw - marginX; cy = sh - marginY - 22f; break;
+                default: // bottom-center
+                    cx = sw * 0.5f;
+                    cy = sh <= 760
+                        ? sh - baseH * 0.5f - 22f
+                        : Math.Min(sh - baseH * 0.5f - 44f, Math.Max(656f, sh * 0.72f));
+                    break;
             }
         }
 
         private void DrawFlashyButton(object sb)
         {
-            Measure(_titleFont, ButtonLabel, out float rawTitleW, out float rawTitleH);
-            string subText = ShowAddress ? (TargetHost + ":" + TargetPort) : "Click to auto-connect";
-            Measure(_subFont, subText, out float rawSubW, out float rawSubH);
+            object activeTitleFont = FontStyle == "compact" ? _subFont : _titleFont;
+            float fontMul = FontStyle == "bold" ? 0.70f : FontStyle == "classic" ? 0.56f : FontStyle == "compact" ? 1.25f : 0.62f;
 
-            float titleW = rawTitleW * 0.62f;
+            Measure(activeTitleFont, ButtonLabel, out float rawTitleW, out float _);
+            string subText = ShowAddress ? (TargetHost + ":" + TargetPort) : "Click to auto-connect";
+            Measure(_subFont, subText, out float rawSubW, out float _);
+
+            float titleW = rawTitleW * fontMul;
             float subW = rawSubW * 0.85f;
             float baseW = Math.Max(310f, Math.Max(titleW, subW) + 64f);
             float baseH = 74f;
 
-            float centerX = Main.screenWidth * 0.5f;
-            float centerY = Main.screenHeight <= 760
-                ? Main.screenHeight - baseH * 0.5f - 22f
-                : Math.Min(Main.screenHeight - baseH * 0.5f - 44f, Math.Max(656f, Main.screenHeight * 0.72f));
+            ComputeButtonCenter(baseW, baseH, out float centerX, out float centerY);
 
             int hitL = (int)(centerX - baseW * 0.5f);
             int hitT = (int)(centerY - baseH * 0.5f);
@@ -691,7 +1049,6 @@ namespace ${MOD_INTERNAL_NAME}
             float wave = (float)(Math.Sin(t * 2.1f) * 0.5 + 0.5);
             object accent = ColorLerp(_goldColor, ColorLerp(_emeraldColor, _cyanColor, wave), hovered ? 0.25f : 0.55f);
 
-            // Layered animated outer glow halo
             for (int g = 3; g >= 1; g--)
             {
                 int pad = g * 5 + (hovered ? 3 : 0);
@@ -699,21 +1056,16 @@ namespace ${MOD_INTERNAL_NAME}
                 FillRect(sb, left - pad, top - pad, iw + pad * 2, ih + pad * 2, ColorMul(accent, alpha));
             }
 
-            // Animated border frame
             int border = hovered ? 4 : 3;
             FillRect(sb, left - border, top - border, iw + border * 2, ih + border * 2, accent);
 
-            // Deep obsidian-emerald body
             object bgTop = _colorCtor.Invoke(new object[] { hovered ? 16 : 10, hovered ? 48 : 28, hovered ? 42 : 30, hovered ? 248 : 238 });
             object bgBot = _colorCtor.Invoke(new object[] { hovered ? 10 : 7, hovered ? 26 : 16, hovered ? 38 : 24, hovered ? 250 : 245 });
             int halfH = ih / 2;
             FillRect(sb, left, top, iw, halfH, bgTop);
             FillRect(sb, left, top + halfH, iw, ih - halfH, bgBot);
-
-            // Top glossy accent strip
             FillRect(sb, left, top, iw, 2, ColorMul(_whiteColor, hovered ? 0.45f : 0.28f));
 
-            // Diagonal shimmer sweep every ~3.2s
             float sweepCycle = (t % 3.2f) / 1.4f;
             if (sweepCycle <= 1f)
             {
@@ -725,7 +1077,6 @@ namespace ${MOD_INTERNAL_NAME}
                     FillRect(sb, clipLeft, top, clipRight - clipLeft, ih, ColorMul(_whiteColor, hovered ? 0.22f : 0.14f));
             }
 
-            // Corner spark gems
             int gem = 6;
             object gemColor = ColorLerp(_goldColor, _whiteColor, pulse * 0.6f);
             FillRect(sb, left - 2, top - 2, gem, gem, gemColor);
@@ -733,13 +1084,12 @@ namespace ${MOD_INTERNAL_NAME}
             FillRect(sb, left - 2, top + ih - gem + 2, gem, gem, gemColor);
             FillRect(sb, left + iw - gem + 2, top + ih - gem + 2, gem, gem, gemColor);
 
-            // Bold title & sub-line
-            float titleScale = 0.62f * _hoverScale;
-            Measure(_titleFont, ButtonLabel, out float stw, out float sth);
+            float titleScale = fontMul * _hoverScale;
+            Measure(activeTitleFont, ButtonLabel, out float stw, out float sth);
             float tx = centerX - stw * titleScale * 0.5f;
             float ty = centerY - sth * titleScale * 0.66f - 4f * _hoverScale;
             object titleColor = hovered ? _whiteColor : ColorLerp(_whiteColor, _goldColor, 0.35f + pulse * 0.25f);
-            DrawText(sb, _titleFont, ButtonLabel, tx, ty, titleColor, titleScale);
+            DrawText(sb, activeTitleFont, ButtonLabel, tx, ty, titleColor, titleScale);
 
             string activeSub = hovered ? ("CONNECT -> " + TargetHost + ":" + TargetPort) : subText;
             float subScale = 0.82f * _hoverScale;
@@ -749,7 +1099,6 @@ namespace ${MOD_INTERNAL_NAME}
             object subColor = hovered ? _goldColor : ColorLerp(_emeraldColor, _cyanColor, wave);
             DrawText(sb, _subFont, activeSub, sx, sy, subColor, subScale);
 
-            // Edge-triggered click detection (works reliably even after orig(DrawMenu) consumes mouseLeftRelease!)
             bool justClicked = Main.mouseLeft && !_prevMouseLeft && Main.hasFocus;
             if (hovered && justClicked && _leakPhase == 0)
             {
@@ -780,12 +1129,10 @@ namespace ${MOD_INTERNAL_NAME}
                 if (_drawCursorParamCount >= 2) cArgs[1] = false;
                 _drawCursor.Invoke(null, cArgs);
             }
-            catch
-            {
-            }
+            catch { }
         }
 
-        private void DrawLeakOutAnimation(object sb)
+        private void DrawCorruptionGlitchAnimation(object sb)
         {
             _leakTimer += 1f / 60f;
             float p = Math.Clamp(_leakTimer / LeakDuration, 0f, 1f);
@@ -793,142 +1140,174 @@ namespace ${MOD_INTERNAL_NAME}
             int sw = Main.screenWidth;
             int sh = Main.screenHeight;
 
-            // Phase 1 (0..0.16): punchy flash burst + expanding shockwave border from the button
-            float impact = Math.Clamp(p / 0.16f, 0f, 1f);
-            float flood = Math.Clamp((p - 0.12f) / 0.68f, 0f, 1f);
-            float easedFlood = flood * flood * (3f - 2f * flood); // smoothstep
+            float impact = Math.Clamp(p / 0.14f, 0f, 1f);
+            float flood = Math.Clamp((p - 0.10f) / 0.72f, 0f, 1f);
+            float easedFlood = flood * flood * (3f - 2f * flood);
 
-            // Draw darkening veil creeping outward once leak starts
-            float veilAlpha = Math.Clamp(easedFlood * 1.15f, 0f, 1f) * 0.45f;
+            // Creeping abyssal purple vignette veil
+            float veilAlpha = Math.Clamp(easedFlood * 1.15f, 0f, 1f) * 0.55f;
             if (veilAlpha > 0.01f)
-                FillRect(sb, 0, 0, sw, sh, _colorCtor.Invoke(new object[] { 4, 8, 14, (int)(veilAlpha * 255) }));
+                FillRect(sb, 0, 0, sw, sh, _colorCtor.Invoke(new object[] { 12, 4, 22, (int)(veilAlpha * 255) }));
 
-            object voidDeep = _colorCtor.Invoke(new object[] { 6, 12, 18, 255 });
-            object voidMid = _colorCtor.Invoke(new object[] { 10, 30, 32, 255 });
-            object edgeColor = ColorLerp(_goldColor, ColorLerp(_emeraldColor, _cyanColor, (float)(Math.Sin(t * 9f) * 0.5 + 0.5)), 0.42f);
+            object edgeGlow = ColorLerp(_corruptMagenta, ColorLerp(_corruptPurple, _emeraldColor, (float)(Math.Sin(t * 14f) * 0.5 + 0.5)), 0.35f);
 
-            // Expanding core rectangle leaking outward from the exact button rect
-            float coreGrow = Math.Clamp(flood * 1.08f, 0f, 1f);
-            int curLeft = (int)MathHelperLerp(_originLeft, -20, coreGrow * coreGrow);
-            int curRight = (int)MathHelperLerp(_originLeft + _originW, sw + 20, coreGrow * coreGrow);
-            int curTop = (int)MathHelperLerp(_originTop, -20, Math.Pow(coreGrow, 1.55));
-            int curBot = (int)MathHelperLerp(_originTop + _originH, sh + 20, Math.Pow(coreGrow, 1.35));
+            // Chromatic RGB glitch jitter on origin button
+            int shakeX = p < 0.35f ? _glitchRng.Next(-8, 9) : 0;
+            int shakeY = p < 0.35f ? _glitchRng.Next(-4, 5) : 0;
 
-            // Main expanding body
-            FillRect(sb, curLeft, curTop, curRight - curLeft, curBot - curTop, voidDeep);
+            float coreGrow = Math.Clamp(flood * 1.12f, 0f, 1f);
+            int curLeft = (int)MathHelperLerp(_originLeft + shakeX, -24, coreGrow * coreGrow);
+            int curRight = (int)MathHelperLerp(_originLeft + _originW + shakeX, sw + 24, coreGrow * coreGrow);
+            int curTop = (int)MathHelperLerp(_originTop + shakeY, -24, Math.Pow(coreGrow, 1.5));
+            int curBot = (int)MathHelperLerp(_originTop + _originH + shakeY, sh + 24, Math.Pow(coreGrow, 1.32));
 
-            // Organic liquid drip columns spilling DOWN from the button
+            FillRect(sb, curLeft, curTop, curRight - curLeft, curBot - curTop, _corruptVoid);
+
+            // 48 jagged Corruption veins spreading downward & crawling upward across the entire menu
             float colW = (float)sw / DripColumns;
             for (int i = 0; i < DripColumns; i++)
             {
-                float local = Math.Clamp((flood - _dripOffsets[i]) / Math.Max(0.18f, 0.72f - _dripOffsets[i]), 0f, 1f);
-                float dropProg = local * local * _dripSpeeds[i];
                 int cx = (int)(i * colW);
                 int cw = (int)Math.Ceiling(colW) + 1;
 
-                // Downward dripping tendril
-                int dripStart = _originTop + _originH - 6;
-                int dripLen = (int)((sh - dripStart + 40) * Math.Min(1.2f, dropProg));
+                // Downward dripping corruption vein
+                float local = Math.Clamp((flood - _dripOffsets[i]) / Math.Max(0.16f, 0.72f - _dripOffsets[i]), 0f, 1f);
+                float dropProg = local * local * _dripSpeeds[i];
+                int dripStart = _originTop + _originH - 8;
+                int dripLen = (int)((sh - dripStart + 50) * Math.Min(1.25f, dropProg));
                 if (dripLen > 0)
                 {
-                    FillRect(sb, cx, dripStart, cw, dripLen, voidDeep);
-                    FillRect(sb, cx, dripStart + Math.Max(0, dripLen - 20), cw, 16, voidMid);
-                    FillRect(sb, cx, dripStart + Math.Max(0, dripLen - 6), cw, 6, edgeColor);
+                    FillRect(sb, cx, dripStart, cw, dripLen, _corruptVoid);
+                    FillRect(sb, cx, dripStart + Math.Max(0, dripLen - 28), cw, 22, _corruptDeep);
+                    FillRect(sb, cx, dripStart + Math.Max(0, dripLen - 10), cw, 7, _corruptPurple);
+                    FillRect(sb, cx, dripStart + Math.Max(0, dripLen - 4), cw, 4, (i % 3 == 0) ? _corruptMagenta : edgeGlow);
                 }
 
-                // Upward rising surge covering the menu & logo
-                float upLocal = Math.Clamp((flood - _topOffsets[i]) / Math.Max(0.2f, 0.74f - _topOffsets[i]), 0f, 1f);
-                float upProg = upLocal * upLocal * _dripSpeeds[(i * 7 + 3) % DripColumns];
-                int upBottom = _originTop + 8;
-                int upLen = (int)((upBottom + 40) * Math.Min(1.2f, upProg));
+                // Upward spreading corruption spires
+                float upLocal = Math.Clamp((flood - _topOffsets[i]) / Math.Max(0.18f, 0.74f - _topOffsets[i]), 0f, 1f);
+                float upProg = upLocal * upLocal * _dripSpeeds[(i * 11 + 5) % DripColumns];
+                int upBottom = _originTop + 10;
+                int upLen = (int)((upBottom + 50) * Math.Min(1.25f, upProg));
                 if (upLen > 0)
                 {
                     int upTop = upBottom - upLen;
-                    FillRect(sb, cx, upTop, cw, upLen, voidDeep);
-                    FillRect(sb, cx, upTop, cw, 14, voidMid);
-                    FillRect(sb, cx, upTop, cw, 5, edgeColor);
+                    FillRect(sb, cx, upTop, cw, upLen, _corruptVoid);
+                    FillRect(sb, cx, upTop, cw, 22, _corruptDeep);
+                    FillRect(sb, cx, upTop, cw, 8, _corruptPurple);
+                    FillRect(sb, cx, upTop, cw, 4, (i % 4 == 0) ? _emeraldColor : _corruptMagenta);
                 }
             }
 
-            // Sideways oozing rows spilling LEFT & RIGHT
+            // Sideways creeping corruption bands left & right
             float rowH = (float)sh / SideRows;
             for (int r = 0; r < SideRows; r++)
             {
-                float sLocal = Math.Clamp((flood - _sideOffsets[r]) / Math.Max(0.2f, 0.72f - _sideOffsets[r]), 0f, 1f);
+                float sLocal = Math.Clamp((flood - _sideOffsets[r]) / Math.Max(0.18f, 0.72f - _sideOffsets[r]), 0f, 1f);
                 float sProg = sLocal * sLocal;
                 int ry = (int)(r * rowH);
                 int rh = (int)Math.Ceiling(rowH) + 1;
                 if (sProg > 0.01f)
                 {
-                    int leftLen = (int)((_originLeft + 40) * Math.Min(1.2f, sProg));
-                    int rightLen = (int)((sw - (_originLeft + _originW) + 40) * Math.Min(1.2f, sProg));
+                    int leftLen = (int)((_originLeft + 50) * Math.Min(1.25f, sProg));
+                    int rightLen = (int)((sw - (_originLeft + _originW) + 50) * Math.Min(1.25f, sProg));
                     if (leftLen > 0)
                     {
                         int lx = _originLeft - leftLen;
-                        FillRect(sb, lx, ry, leftLen, rh, voidDeep);
-                        FillRect(sb, lx, ry, 5, rh, edgeColor);
+                        FillRect(sb, lx, ry, leftLen, rh, _corruptVoid);
+                        FillRect(sb, lx, ry, 14, rh, _corruptDeep);
+                        FillRect(sb, lx, ry, 4, rh, _corruptMagenta);
                     }
                     if (rightLen > 0)
                     {
                         int rx = _originLeft + _originW;
-                        FillRect(sb, rx, ry, rightLen, rh, voidDeep);
-                        FillRect(sb, rx + rightLen - 5, ry, 5, rh, edgeColor);
+                        FillRect(sb, rx, ry, rightLen, rh, _corruptVoid);
+                        FillRect(sb, rx + rightLen - 14, ry, 14, rh, _corruptDeep);
+                        FillRect(sb, rx + rightLen - 4, ry, 4, rh, _corruptMagenta);
                     }
                 }
             }
 
-            // Shockwave ring right off the clicked button
-            if (p < 0.55f)
+            // Horizontal RGB glitch scanline tears ripping across screen
+            int tearCount = p < 0.85f ? 9 : 4;
+            for (int k = 0; k < tearCount; k++)
             {
-                float ringP = p / 0.55f;
-                int pad = (int)(ringP * ringP * 260f);
-                int ringThick = Math.Max(2, (int)((1f - ringP) * 10f));
-                object ringCol = ColorMul(edgeColor, (1f - ringP) * 0.9f);
-                FillRect(sb, _originLeft - pad, _originTop - pad, _originW + pad * 2, ringThick, ringCol);
-                FillRect(sb, _originLeft - pad, _originTop + _originH + pad - ringThick, _originW + pad * 2, ringThick, ringCol);
-                FillRect(sb, _originLeft - pad, _originTop - pad, ringThick, _originH + pad * 2, ringCol);
-                FillRect(sb, _originLeft + _originW + pad - ringThick, _originTop - pad, ringThick, _originH + pad * 2, ringCol);
+                int gy = _glitchRng.Next(0, sh);
+                int gh = _glitchRng.Next(2, 10);
+                int gx = _glitchRng.Next(-30, sw / 2);
+                int gw = _glitchRng.Next(120, Math.Max(160, sw));
+                object gCol = k % 3 == 0
+                    ? ColorMul(_corruptMagenta, 0.42f)
+                    : k % 3 == 1
+                    ? ColorMul(_cyanColor, 0.32f)
+                    : ColorMul(_corruptPurple, 0.48f);
+                FillRect(sb, gx, gy, gw, gh, gCol);
             }
 
-            // Initial bright white-gold impact flash inside the button
+            // Expanding double shockwave rings from button
+            if (p < 0.58f)
+            {
+                for (int ring = 0; ring < 2; ring++)
+                {
+                    float rp = Math.Clamp((p - ring * 0.08f) / 0.50f, 0f, 1f);
+                    if (rp <= 0f || rp >= 1f) continue;
+                    int pad = (int)(rp * rp * 320f);
+                    int th = Math.Max(2, (int)((1f - rp) * 9f));
+                    object rc = ColorMul(ring == 0 ? _corruptMagenta : _emeraldColor, (1f - rp) * 0.9f);
+                    FillRect(sb, _originLeft - pad, _originTop - pad, _originW + pad * 2, th, rc);
+                    FillRect(sb, _originLeft - pad, _originTop + _originH + pad - th, _originW + pad * 2, th, rc);
+                    FillRect(sb, _originLeft - pad, _originTop - pad, th, _originH + pad * 2, rc);
+                    FillRect(sb, _originLeft + _originW + pad - th, _originTop - pad, th, _originH + pad * 2, rc);
+                }
+            }
+
+            // Initial bright violet-white rift flash
             if (impact < 1f)
-            {
-                FillRect(sb, _originLeft, _originTop, _originW, _originH, ColorMul(_whiteColor, (1f - impact) * 0.85f));
-            }
+                FillRect(sb, _originLeft, _originTop, _originW, _originH, ColorMul(_whiteColor, (1f - impact) * 0.9f));
 
-            // Solid full-screen cover near end of animation
+            // Full abyssal corruption coverage
             if (p > 0.78f)
             {
                 float coverA = Math.Clamp((p - 0.78f) / 0.14f, 0f, 1f);
-                FillRect(sb, 0, 0, sw, sh, _colorCtor.Invoke(new object[] { 6, 12, 18, (int)(coverA * 255) }));
+                FillRect(sb, 0, 0, sw, sh, _colorCtor.Invoke(new object[] { 8, 4, 14, (int)(coverA * 255) }));
             }
 
-            // Center title emerging inside the consumed portal screen
-            float textA = Math.Clamp((p - 0.42f) / 0.30f, 0f, 1f);
+            // Chromatic RGB ghosted portal title emerging from the corruption
+            float textA = Math.Clamp((p - 0.38f) / 0.30f, 0f, 1f);
             if (textA > 0.02f)
             {
                 float centerX = sw * 0.5f;
                 float centerY = sh * 0.5f;
                 Measure(_titleFont, ButtonLabel, out float tw, out float th);
-                float ts = 0.92f + (1f - textA) * 0.18f;
-                DrawText(sb, _titleFont, ButtonLabel, centerX - tw * ts * 0.5f, centerY - th * ts * 0.75f, ColorMul(_goldColor, textA), ts);
+                float ts = 0.94f + (1f - textA) * 0.22f;
+                float tx = centerX - tw * ts * 0.5f;
+                float ty = centerY - th * ts * 0.78f;
+                int ghostOff = p < 0.85f ? _glitchRng.Next(2, 6) : 2;
+                DrawText(sb, _titleFont, ButtonLabel, tx - ghostOff, ty, ColorMul(_corruptMagenta, textA * 0.65f), ts);
+                DrawText(sb, _titleFont, ButtonLabel, tx + ghostOff, ty, ColorMul(_cyanColor, textA * 0.65f), ts);
+                DrawText(sb, _titleFont, ButtonLabel, tx, ty, ColorMul(_whiteColor, textA), ts);
 
-                string status = "OPENING PORTAL  " + TargetHost + ":" + TargetPort;
+                string status = (AutoSelectFirst ? "ENTERING " : "OPENING RIFT  ") + TargetHost + ":" + TargetPort;
                 Measure(_subFont, status, out float subw, out float _);
-                DrawText(sb, _subFont, status, centerX - subw * 0.95f * 0.5f, centerY + 18f, ColorMul(_emeraldColor, textA), 0.95f);
+                DrawText(sb, _subFont, status, centerX - subw * 0.95f * 0.5f, centerY + 18f, ColorMul(edgeGlow, textA), 0.95f);
 
-                // Animated thin loading bar
-                int barW = 280;
-                int barH = 4;
+                int barW = 300;
+                int barH = 5;
                 int bx = (int)(centerX - barW * 0.5f);
                 int by = (int)(centerY + 46f);
-                FillRect(sb, bx, by, barW, barH, ColorMul(_whiteColor, textA * 0.18f));
-                FillRect(sb, bx, by, (int)(barW * p), barH, ColorMul(edgeColor, textA));
+                FillRect(sb, bx, by, barW, barH, ColorMul(_whiteColor, textA * 0.16f));
+                FillRect(sb, bx, by, (int)(barW * p), barH, ColorMul(ColorLerp(_corruptMagenta, _emeraldColor, p), textA));
             }
 
-            // Transition cleanly into Character Select -> instant auto-connect!
             if (p >= 1f)
             {
+                if (AutoSelectFirst && TryAutoSelectFirstPlayer())
+                {
+                    _leakPhase = 0;
+                    _pendingJoin = false;
+                    _sawCharSelect = false;
+                    StartAutoConnect();
+                    return;
+                }
                 _leakPhase = 2;
                 _leakTimer = 0f;
                 _pendingJoin = true;
@@ -944,7 +1323,7 @@ namespace ${MOD_INTERNAL_NAME}
             _leakTimer += 1f / 60f;
             float p = Math.Clamp(_leakTimer / FadeOutDuration, 0f, 1f);
             float alpha = 1f - p;
-            FillRect(sb, 0, 0, Main.screenWidth, Main.screenHeight, _colorCtor.Invoke(new object[] { 6, 12, 18, (int)(alpha * 255) }));
+            FillRect(sb, 0, 0, Main.screenWidth, Main.screenHeight, _colorCtor.Invoke(new object[] { 8, 4, 14, (int)(alpha * 255) }));
             if (p >= 1f)
                 _leakPhase = 0;
         }
@@ -969,15 +1348,29 @@ export async function saveAndBuildQuickJoinMod(
     patch.port !== undefined ? Number(patch.port) : current.port
   );
 
+  const nextPos = patch.buttonPosition && VALID_POSITIONS.has(patch.buttonPosition)
+    ? patch.buttonPosition
+    : current.buttonPosition;
+  const nextFont = patch.fontStyle && VALID_FONTS.has(patch.fontStyle)
+    ? patch.fontStyle
+    : current.fontStyle;
+
   const next: QuickJoinModConfig = {
     ...current,
     ...patch,
     label: String(patch.label !== undefined ? patch.label : current.label).replace(/[^\x20-\x7E]/g, '').trim().slice(0, 32) || 'JOIN SERVER',
+    logoText: String(patch.logoText !== undefined ? patch.logoText : current.logoText).replace(/[^\x20-\x7E]/g, '').trim().slice(0, 32),
     host: parsedAddr.host,
     port: parsedAddr.port,
     password: String(patch.password !== undefined ? patch.password : current.password),
     includePassword: patch.includePassword !== undefined ? Boolean(patch.includePassword) : current.includePassword,
     showAddress: patch.showAddress !== undefined ? Boolean(patch.showAddress) : current.showAddress,
+    autoSelectFirstPlayer: patch.autoSelectFirstPlayer !== undefined ? Boolean(patch.autoSelectFirstPlayer) : current.autoSelectFirstPlayer,
+    buttonPosition: nextPos,
+    fontStyle: nextFont,
+    menuTint: patch.menuTint !== undefined ? normalizeHexColor(patch.menuTint) : current.menuTint,
+    hasLogoImage: fs.existsSync(getQuickJoinAssetPath(server.id, 'logo')),
+    hasMenuBgImage: fs.existsSync(getQuickJoinAssetPath(server.id, 'menu-bg')),
     enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : current.enabled,
   };
 
@@ -1004,7 +1397,7 @@ export async function saveAndBuildQuickJoinMod(
 
   const modsDir = path.join(serverDir, 'Mods');
   const tmodPath = path.join(modsDir, `${MOD_INTERNAL_NAME}.tmod`);
-  const nextHash = configHash(next);
+  const nextHash = configHash(server.id, next);
   const needsBuild = Boolean(options.forceRebuild) || !fs.existsSync(tmodPath) || nextHash !== current.lastBuiltHash;
 
   if (!needsBuild) {
@@ -1012,12 +1405,10 @@ export async function saveAndBuildQuickJoinMod(
     return { ok: true, status: getQuickJoinModStatus(server) };
   }
 
-  // Bump patch version whenever rebuilding an existing built mod so clients auto-update on rejoin!
   if (fs.existsSync(tmodPath) && current.lastBuiltAt) {
     next.version = bumpPatchVersion(current.version);
   }
 
-  // Ensure .NET 8 and tModLoader exist
   if (!processManager.findDotnetExecutable(8)) {
     server.addLog('info', 'QuickJoin', 'Installing missing .NET 8.0 runtime before building Quick-Join mod...');
     await ensureDotnetMajorInstalled(8);
@@ -1035,7 +1426,14 @@ export async function saveAndBuildQuickJoinMod(
     fs.mkdirSync(modSrc, { recursive: true });
     fs.mkdirSync(modsDir, { recursive: true });
 
-    const { buildTxt, sourceCs } = generateQuickJoinSource(next);
+    const logoPath = getQuickJoinAssetPath(server.id, 'logo');
+    const bgPath = getQuickJoinAssetPath(server.id, 'menu-bg');
+    const hasLogoFile = fs.existsSync(logoPath);
+    const hasBgFile = fs.existsSync(bgPath);
+    if (hasLogoFile) fs.copyFileSync(logoPath, path.join(modSrc, 'custom-logo.bin'));
+    if (hasBgFile) fs.copyFileSync(bgPath, path.join(modSrc, 'custom-menu-bg.bin'));
+
+    const { buildTxt, sourceCs } = generateQuickJoinSource(next, hasLogoFile, hasBgFile);
     fs.writeFileSync(path.join(modSrc, 'build.txt'), buildTxt, 'ascii');
     fs.writeFileSync(path.join(modSrc, `${MOD_INTERNAL_NAME}.cs`), sourceCs, 'ascii');
 

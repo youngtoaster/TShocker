@@ -6,7 +6,13 @@ import { appStore, APP_VERSION } from './store.ts';
 import { jobManager } from './jobs.ts';
 import { processManager, checkTcpPortOpen, type ServerEngine } from './processManager.ts';
 import { playitManager } from './playitManager.ts';
-import { getQuickJoinModStatus, saveAndBuildQuickJoinMod } from './quickJoinMod.ts';
+import {
+  getQuickJoinModStatus,
+  readQuickJoinAssetDataUrl,
+  removeQuickJoinAsset,
+  saveAndBuildQuickJoinMod,
+  saveQuickJoinAsset,
+} from './quickJoinMod.ts';
 import { getDataRoot, getDotnetDir, getEngineDir, getServerDir, getSteamCmdDir } from './paths.ts';
 import { getSceneTiles, getTileInfoAt, parseTerrariaWorld, renderWorldRegionPng } from './worldParser.ts';
 import { getLanNetworkInfo, readDesktopConfig, writeDesktopConfig } from './network.ts';
@@ -1208,7 +1214,11 @@ export function createDesktopRoutes() {
   router.get('/servers/:id/quick-join-mod', (req, res) => {
     const server = appStore.getServer(req.params.id);
     if (!server) return res.status(404).json({ error: 'Server not found.' });
-    res.json(getQuickJoinModStatus(server));
+    res.json({
+      ...getQuickJoinModStatus(server),
+      logoPreviewUrl: readQuickJoinAssetDataUrl(server, 'logo'),
+      menuBgPreviewUrl: readQuickJoinAssetDataUrl(server, 'menu-bg'),
+    });
   });
 
   router.put('/servers/:id/quick-join-mod', async (req, res) => {
@@ -1218,14 +1228,49 @@ export function createDesktopRoutes() {
     const patch: Record<string, unknown> = {};
     if (typeof body.enabled === 'boolean') patch.enabled = body.enabled;
     if (typeof body.label === 'string') patch.label = body.label;
+    if (typeof body.logoText === 'string') patch.logoText = body.logoText;
     if (typeof body.host === 'string') patch.host = body.host;
     if (body.port !== undefined) patch.port = Number(body.port);
     if (typeof body.password === 'string') patch.password = body.password;
     if (typeof body.includePassword === 'boolean') patch.includePassword = body.includePassword;
     if (typeof body.showAddress === 'boolean') patch.showAddress = body.showAddress;
+    if (typeof body.autoSelectFirstPlayer === 'boolean') patch.autoSelectFirstPlayer = body.autoSelectFirstPlayer;
+    if (typeof body.buttonPosition === 'string') patch.buttonPosition = body.buttonPosition;
+    if (typeof body.fontStyle === 'string') patch.fontStyle = body.fontStyle;
+    if (typeof body.menuTint === 'string') patch.menuTint = body.menuTint;
     const result = await saveAndBuildQuickJoinMod(server, patch, { forceRebuild: Boolean(body.forceRebuild) });
     if (!result.ok) return res.status(400).json(result);
     res.json(result);
+  });
+
+  router.post('/servers/:id/quick-join-mod/asset/:kind', (req, res) => {
+    const server = appStore.getServer(req.params.id);
+    if (!server) return res.status(404).json({ error: 'Server not found.' });
+    const kind = req.params.kind === 'menu-bg' ? 'menu-bg' : req.params.kind === 'logo' ? 'logo' : null;
+    if (!kind) return res.status(400).json({ error: 'Invalid asset kind.' });
+    const dataUrl = String(req.body?.dataUrl || '');
+    const saved = saveQuickJoinAsset(server, kind, dataUrl);
+    if (!saved.ok) return res.status(400).json(saved);
+    res.json({
+      ok: true,
+      status: getQuickJoinModStatus(server),
+      logoPreviewUrl: readQuickJoinAssetDataUrl(server, 'logo'),
+      menuBgPreviewUrl: readQuickJoinAssetDataUrl(server, 'menu-bg'),
+    });
+  });
+
+  router.delete('/servers/:id/quick-join-mod/asset/:kind', (req, res) => {
+    const server = appStore.getServer(req.params.id);
+    if (!server) return res.status(404).json({ error: 'Server not found.' });
+    const kind = req.params.kind === 'menu-bg' ? 'menu-bg' : req.params.kind === 'logo' ? 'logo' : null;
+    if (!kind) return res.status(400).json({ error: 'Invalid asset kind.' });
+    removeQuickJoinAsset(server, kind);
+    res.json({
+      ok: true,
+      status: getQuickJoinModStatus(server),
+      logoPreviewUrl: readQuickJoinAssetDataUrl(server, 'logo'),
+      menuBgPreviewUrl: readQuickJoinAssetDataUrl(server, 'menu-bg'),
+    });
   });
 
   router.post('/servers/:id/quick-join-mod/build', async (req, res) => {
