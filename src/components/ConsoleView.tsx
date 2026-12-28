@@ -29,15 +29,21 @@ const TSHOCK_QUICK_COMMANDS = [
 ];
 
 const TML_QUICK_COMMANDS = [
-  'help',
   'playing',
+  'worldinfo',
   'save',
+  'heal',
   'dawn',
   'noon',
   'dusk',
   'midnight',
-  'say Server check-in',
+  'bloodmoon',
+  'eclipse',
+  'rain',
+  'meteor',
+  'butcher',
   'settle',
+  'help',
 ];
 
 export default function ConsoleView({ server, jobs, onRefresh, onNotify }: ConsoleViewProps) {

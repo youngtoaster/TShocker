@@ -578,6 +578,7 @@ export interface WorldState {
   invasionSize: number;
   meteorsDropped: number;
   lastSavedAt: string;
+  npcs?: Array<{ id: number; name: string; friendly: boolean; boss?: boolean; x?: number; y?: number; hp?: number; maxHp?: number }>;
 }
 
 export interface ServerDetail extends ServerSummary {

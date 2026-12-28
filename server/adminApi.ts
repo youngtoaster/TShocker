@@ -713,10 +713,52 @@ export function createAdminApiRouter() {
     }
 
     if (server.mode !== 'remote' && processManager.isRunning(server.id)) {
-      const normalized = cmd.startsWith('/') ? cmd.slice(1) : cmd;
-      processManager.sendCommand(server, normalized);
+      const normalized = cmd.startsWith('/') ? cmd.slice(1).trim() : cmd;
+      let toSend = normalized;
+      if (server.engine === 'tmodloader') {
+        const bridge = processManager.isBridgeReady(server.id);
+        const lower = normalized.toLowerCase();
+        const [head, ...restParts] = normalized.split(/\s+/);
+        const rest = restParts.join(' ');
+        const h = head.toLowerCase();
+        if (bridge) {
+          if (h === 'broadcast' || h === 'bc') toSend = `tshockerctl broadcast ${rest}`;
+          else if (h === 'say') toSend = `tshockerctl broadcast ${rest}`;
+          else if (h === 'who' || h === 'online') toSend = 'tshockerctl who';
+          else if (h === 'worldinfo' || h === 'status') toSend = 'tshockerctl status';
+          else if (lower === 'time day' || lower === 'time dawn') toSend = 'tshockerctl time day';
+          else if (lower === 'time noon') toSend = 'tshockerctl time noon';
+          else if (lower === 'time night' || lower === 'time dusk') toSend = 'tshockerctl time night';
+          else if (lower === 'time midnight') toSend = 'tshockerctl time midnight';
+          else if (h === 'bloodmoon') toSend = rest ? `tshockerctl bloodmoon ${rest}` : 'tshockerctl bloodmoon toggle';
+          else if (h === 'eclipse') toSend = rest ? `tshockerctl eclipse ${rest}` : 'tshockerctl eclipse toggle';
+          else if (h === 'rain') toSend = rest ? `tshockerctl rain ${rest}` : 'tshockerctl rain toggle';
+          else if (h === 'butcher') toSend = rest ? `tshockerctl butcher ${rest}` : 'tshockerctl butcher';
+          else if (h === 'heal') toSend = 'tshockerctl heal';
+          else if (h === 'meteor') toSend = 'tshockerctl meteor';
+          else if (h === 'hardmode') toSend = rest ? `tshockerctl hardmode ${rest}` : 'tshockerctl hardmode toggle';
+          else if (h === 'save') toSend = 'tshockerctl save';
+        } else {
+          if (h === 'broadcast' || h === 'bc') toSend = `say ${rest}`;
+          else if (h === 'who' || h === 'online') toSend = 'playing';
+          else if (lower === 'time day' || lower === 'time dawn') toSend = 'dawn';
+          else if (lower === 'time noon') toSend = 'noon';
+          else if (lower === 'time night' || lower === 'time dusk') toSend = 'dusk';
+          else if (lower === 'time midnight') toSend = 'midnight';
+        }
+      } else if (server.engine === 'vanilla') {
+        const [head, ...restParts] = normalized.split(/\s+/);
+        const h = head.toLowerCase();
+        const rest = restParts.join(' ');
+        if (h === 'broadcast' || h === 'bc') toSend = `say ${rest}`;
+        else if (h === 'who' || h === 'online') toSend = 'playing';
+      }
+      const ok = processManager.sendCommand(server, toSend);
       appStore.scheduleSave();
-      return res.json({ output: [`Sent to live process: ${normalized}`], server: server.toDetail(), live: true });
+      if (!ok) {
+        return res.status(409).json({ error: 'Live server console stdin is not writable right now.', server: server.toDetail() });
+      }
+      return res.json({ output: [`Sent to live process: ${toSend}`], server: server.toDetail(), live: true });
     }
 
     const output = executeCommand(server, cmd, req.body?.sender || 'Console');
@@ -736,10 +778,23 @@ export function createAdminApiRouter() {
         appStore.scheduleSave();
         return res.status(502).json({ error: pr.error || 'Remote broadcast failed.' });
       }
+    } else if (processManager.isRunning(server.id)) {
+      const liveCmd =
+        server.engine === 'tshock'
+          ? `broadcast ${message}`
+          : server.engine === 'tmodloader' && processManager.isBridgeReady(server.id)
+          ? `tshockerctl broadcast ${message}`
+          : `say ${message}`;
+      const ok = processManager.sendCommand(server, liveCmd);
+      if (!ok) {
+        server.addLog('error', 'Broadcast', 'Failed to write broadcast to running server console.');
+        appStore.scheduleSave();
+        return res.status(409).json({ error: 'Server console is not accepting input right now.' });
+      }
     }
     const entry = server.addBroadcast(message, req.body?.sender || 'Admin');
     appStore.scheduleSave();
-    res.json({ broadcast: entry, broadcasts: server.broadcasts, logs: server.logs });
+    res.json({ broadcast: entry, broadcasts: server.broadcasts, logs: server.logs, live: processManager.isRunning(server.id) });
   });
 
   router.post('/servers/:id/logs/clear', (req, res) => {
@@ -777,6 +832,9 @@ export function createAdminApiRouter() {
     switch (action) {
       case 'save':
         server.world.lastSavedAt = new Date().toISOString();
+        if (server.mode !== 'remote' && processManager.isRunning(server.id)) {
+          processManager.sendCommand(server, server.engine === 'tmodloader' && processManager.isBridgeReady(server.id) ? 'tshockerctl save' : 'save');
+        }
         server.addLog('info', 'World', 'World saved.');
         break;
       case 'backup':
@@ -787,18 +845,35 @@ export function createAdminApiRouter() {
         if (value === 'noon') { server.world.dayTime = true; server.world.time = 27000; }
         if (value === 'night') { server.world.dayTime = false; server.world.time = 0; }
         if (value === 'midnight') { server.world.dayTime = false; server.world.time = 16200; }
+        if (server.mode !== 'remote' && processManager.isRunning(server.id)) {
+          if (server.engine === 'tshock') processManager.sendCommand(server, `time ${value}`);
+          else if (server.engine === 'tmodloader' && processManager.isBridgeReady(server.id)) processManager.sendCommand(server, `tshockerctl time ${value}`);
+          else processManager.sendCommand(server, value === 'day' ? 'dawn' : value === 'night' ? 'dusk' : String(value));
+        }
         server.addLog('info', 'World', `Time changed to ${value}.`);
         break;
       case 'bloodmoon':
         server.world.bloodMoon = typeof value === 'boolean' ? value : !server.world.bloodMoon;
+        if (server.mode !== 'remote' && processManager.isRunning(server.id)) {
+          if (server.engine === 'tshock') processManager.sendCommand(server, 'bloodmoon');
+          else if (server.engine === 'tmodloader' && processManager.isBridgeReady(server.id)) processManager.sendCommand(server, `tshockerctl bloodmoon ${server.world.bloodMoon ? 'on' : 'off'}`);
+        }
         server.addLog('info', 'World', `Blood Moon ${server.world.bloodMoon ? 'enabled' : 'disabled'}.`);
         break;
       case 'eclipse':
         server.world.eclipse = typeof value === 'boolean' ? value : !server.world.eclipse;
+        if (server.mode !== 'remote' && processManager.isRunning(server.id)) {
+          if (server.engine === 'tshock') processManager.sendCommand(server, 'eclipse');
+          else if (server.engine === 'tmodloader' && processManager.isBridgeReady(server.id)) processManager.sendCommand(server, `tshockerctl eclipse ${server.world.eclipse ? 'on' : 'off'}`);
+        }
         server.addLog('info', 'World', `Solar Eclipse ${server.world.eclipse ? 'enabled' : 'disabled'}.`);
         break;
       case 'rain':
         server.world.rain = typeof value === 'boolean' ? value : !server.world.rain;
+        if (server.mode !== 'remote' && processManager.isRunning(server.id)) {
+          if (server.engine === 'tshock') processManager.sendCommand(server, 'rain');
+          else if (server.engine === 'tmodloader' && processManager.isBridgeReady(server.id)) processManager.sendCommand(server, `tshockerctl rain ${server.world.rain ? 'on' : 'off'}`);
+        }
         server.addLog('info', 'World', `Rain ${server.world.rain ? 'enabled' : 'disabled'}.`);
         break;
       case 'sandstorm':
@@ -807,6 +882,10 @@ export function createAdminApiRouter() {
         break;
       case 'hardmode':
         server.world.hardmode = typeof value === 'boolean' ? value : !server.world.hardmode;
+        if (server.mode !== 'remote' && processManager.isRunning(server.id)) {
+          if (server.engine === 'tshock') processManager.sendCommand(server, 'hardmode');
+          else if (server.engine === 'tmodloader' && processManager.isBridgeReady(server.id)) processManager.sendCommand(server, `tshockerctl hardmode ${server.world.hardmode ? 'on' : 'off'}`);
+        }
         server.addLog('info', 'World', `Hardmode ${server.world.hardmode ? 'enabled' : 'disabled'}.`);
         break;
       case 'autosave':
@@ -815,6 +894,10 @@ export function createAdminApiRouter() {
         break;
       case 'meteor':
         server.world.meteorsDropped += 1;
+        if (server.mode !== 'remote' && processManager.isRunning(server.id)) {
+          if (server.engine === 'tshock') processManager.sendCommand(server, 'dropmeteor');
+          else if (server.engine === 'tmodloader' && processManager.isBridgeReady(server.id)) processManager.sendCommand(server, 'tshockerctl meteor');
+        }
         server.addLog('info', 'World', 'Dropped a meteor.');
         break;
       case 'invasion':
@@ -823,6 +906,10 @@ export function createAdminApiRouter() {
         break;
       case 'butcher': {
         const killFriendly = Boolean(value);
+        if (server.mode !== 'remote' && processManager.isRunning(server.id)) {
+          if (server.engine === 'tshock') processManager.sendCommand(server, killFriendly ? 'butcher -f' : 'butcher');
+          else if (server.engine === 'tmodloader' && processManager.isBridgeReady(server.id)) processManager.sendCommand(server, killFriendly ? 'tshockerctl butcher friendly' : 'tshockerctl butcher');
+        }
         const before = server.world.npcs.length;
         server.world.npcs = killFriendly ? [] : server.world.npcs.filter((n) => n.friendly);
         server.addLog('info', 'World', `Butchered ${before - server.world.npcs.length} NPCs.`);

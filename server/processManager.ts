@@ -71,6 +71,7 @@ interface ManagedProcess {
   restPollTimer: NodeJS.Timeout | null;
   sawShutdownOutput: boolean;
   mapTeleportReady: boolean;
+  bridgeReady: boolean;
 }
 
 class ProcessManager extends EventEmitter {
@@ -98,6 +99,10 @@ class ProcessManager extends EventEmitter {
   isRunning(serverId: string): boolean {
     const p = this.procs.get(serverId);
     return Boolean(p && (p.status === 'running' || p.status === 'starting' || p.status === 'stopping'));
+  }
+
+  isBridgeReady(serverId: string): boolean {
+    return Boolean(this.procs.get(serverId)?.bridgeReady);
   }
 
   listRunningIds(): string[] {
@@ -370,6 +375,7 @@ class ProcessManager extends EventEmitter {
       restPollTimer: null,
       sawShutdownOutput: false,
       mapTeleportReady: false,
+      bridgeReady: false,
     };
 
     const markReady = (reason: string) => {
@@ -455,6 +461,10 @@ class ProcessManager extends EventEmitter {
         if (/\[WorldgenPacketGuard\]\s+ACTIVE\s+v(1\.[2-9]|[2-9]\.)/i.test(line) || line.startsWith('[TSHOCKER_TP_READY]')) {
           proc.mapTeleportReady = true;
         }
+        if (/\[WorldgenPacketGuard\]\s+ACTIVE\s+v(1\.[3-9]|[2-9]\.)/i.test(line) || line.startsWith('[TSHOCKER_BRIDGE_READY]')) {
+          proc.bridgeReady = true;
+          proc.mapTeleportReady = true;
+        }
         if (line.startsWith('[TSHOCKER_TP] ')) {
           try {
             const payload = JSON.parse(line.slice('[TSHOCKER_TP] '.length));
@@ -495,6 +505,20 @@ class ProcessManager extends EventEmitter {
               }));
               this.emit('players', { serverId: server.id, players: server.players });
             }
+            let worldDirty = false;
+            if (Array.isArray(payload.npcs)) {
+              server.world.npcs = payload.npcs.map((n: any) => ({
+                id: Number(n.id ?? 0),
+                name: String(n.name || 'NPC'),
+                friendly: Boolean(n.town),
+                boss: Boolean(n.boss),
+                x: typeof n.x === 'number' ? Math.round(n.x) : undefined,
+                y: typeof n.y === 'number' ? Math.round(n.y) : undefined,
+                hp: typeof n.hp === 'number' ? n.hp : undefined,
+                maxHp: typeof n.maxHp === 'number' ? n.maxHp : undefined,
+              }));
+              worldDirty = true;
+            }
             if (payload.world && typeof payload.world === 'object') {
               const w = payload.world;
               if (typeof w.time === 'number') server.world.time = Math.round(w.time);
@@ -503,6 +527,9 @@ class ProcessManager extends EventEmitter {
               if (typeof w.eclipse === 'boolean') server.world.eclipse = w.eclipse;
               if (typeof w.rain === 'boolean') server.world.rain = w.rain;
               if (typeof w.hardmode === 'boolean') server.world.hardmode = w.hardmode;
+              worldDirty = true;
+            }
+            if (worldDirty) {
               this.emit('world-live', { serverId: server.id, world: server.world });
             }
           } catch {}
@@ -786,7 +813,7 @@ class ProcessManager extends EventEmitter {
 
       const guardTmod = path.join(modsDir, 'WorldgenPacketGuard.tmod');
       const guardVerFile = path.join(modsDir, '.worldgen-packet-guard.ver');
-      const GUARD_VERSION = '1.2.1';
+      const GUARD_VERSION = '1.3.0';
       const installedVer = fs.existsSync(guardVerFile) ? fs.readFileSync(guardVerFile, 'utf8').trim() : '';
       if (!fs.existsSync(guardTmod) || installedVer !== GUARD_VERSION) {
         const tmpRoot = path.join(serverDir, '.wpg-build');
@@ -847,8 +874,9 @@ namespace WorldgenPacketGuard
             if (method != null)
             {
                 MonoModHooks.Add(method, (HookSendData)GuardSendData);
-                Console.WriteLine("[WorldgenPacketGuard] ACTIVE v${GUARD_VERSION}: worldgen packet guard + live map telemetry + teleport.");
+                Console.WriteLine("[WorldgenPacketGuard] ACTIVE v${GUARD_VERSION}: worldgen packet guard + live map telemetry + NPCs + teleport + tshockerctl.");
                 Console.WriteLine("[TSHOCKER_TP_READY] ${GUARD_VERSION}");
+                Console.WriteLine("[TSHOCKER_BRIDGE_READY] ${GUARD_VERSION}");
             }
         }
 
@@ -877,6 +905,108 @@ namespace WorldgenPacketGuard
                 return;
             }
             orig(msgType, remoteClient, ignoreClient, text, number, number2, number3, number4, number5, number6, number7);
+        }
+    }
+
+    internal static class XnaReflect
+    {
+        private static bool _init;
+        public static Type Vec2T;
+        public static Type ColorT;
+        public static ConstructorInfo Vec2Ctor;
+        public static ConstructorInfo ColorCtor;
+        public static FieldInfo Vec2X;
+        public static FieldInfo Vec2Y;
+        public static object Vec2Zero;
+        public static FieldInfo PosField;
+        public static FieldInfo VelField;
+        public static MethodInfo QueueMain;
+        public static MethodInfo BroadcastChat;
+        public static MethodInfo LavaCol;
+        public static MethodInfo SolidCol;
+        public static MethodInfo CheckSection;
+        public static MethodInfo PlayerTeleport;
+
+        public static void Ensure()
+        {
+            if (_init) return;
+            _init = true;
+            try
+            {
+                Assembly fna = null;
+                foreach (var a in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    if (a.GetName().Name == "FNA") { fna = a; break; }
+                }
+                if (fna != null)
+                {
+                    Vec2T = fna.GetType("Microsoft.Xna.Framework.Vector2");
+                    ColorT = fna.GetType("Microsoft.Xna.Framework.Color");
+                }
+                if (Vec2T != null)
+                {
+                    Vec2Ctor = Vec2T.GetConstructor(new[] { typeof(float), typeof(float) });
+                    Vec2X = Vec2T.GetField("X", BindingFlags.Public | BindingFlags.Instance);
+                    Vec2Y = Vec2T.GetField("Y", BindingFlags.Public | BindingFlags.Instance);
+                    Vec2Zero = Vec2T.GetProperty("Zero", BindingFlags.Public | BindingFlags.Static)?.GetValue(null);
+                    LavaCol = typeof(Collision).GetMethod("LavaCollision", BindingFlags.Public | BindingFlags.Static, null, new[] { Vec2T, typeof(int), typeof(int) }, null);
+                    SolidCol = typeof(Collision).GetMethod("SolidCollision", BindingFlags.Public | BindingFlags.Static, null, new[] { Vec2T, typeof(int), typeof(int) }, null);
+                    CheckSection = typeof(RemoteClient).GetMethod("CheckSection", BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(int), Vec2T, typeof(int) }, null);
+                    PlayerTeleport = typeof(Player).GetMethod("Teleport", BindingFlags.Public | BindingFlags.Instance, null, new[] { Vec2T, typeof(int), typeof(int) }, null);
+                }
+                if (ColorT != null)
+                {
+                    ColorCtor = ColorT.GetConstructor(new[] { typeof(int), typeof(int), typeof(int) });
+                    BroadcastChat = typeof(Terraria.Chat.ChatHelper).GetMethod("BroadcastChatMessage", BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(NetworkText), ColorT, typeof(int) }, null);
+                }
+                PosField = typeof(Entity).GetField("position", BindingFlags.Public | BindingFlags.Instance);
+                VelField = typeof(Entity).GetField("velocity", BindingFlags.Public | BindingFlags.Instance);
+                QueueMain = typeof(Main).GetMethod("QueueMainThreadAction", BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(Action) }, null);
+            }
+            catch { }
+        }
+
+        public static void Queue(Action action)
+        {
+            Ensure();
+            try
+            {
+                if (QueueMain != null) { QueueMain.Invoke(null, new object[] { action }); return; }
+            }
+            catch { }
+            action();
+        }
+
+        public static void SayAll(string text, int r, int g, int b)
+        {
+            Ensure();
+            try
+            {
+                if (BroadcastChat != null && ColorCtor != null)
+                {
+                    object col = ColorCtor.Invoke(new object[] { r, g, b });
+                    BroadcastChat.Invoke(null, new object[] { NetworkText.FromLiteral(text), col, -1 });
+                }
+            }
+            catch { }
+        }
+
+        public static void ReadEntityTile(Entity e, out int tx, out int ty)
+        {
+            Ensure();
+            tx = 0;
+            ty = 0;
+            try
+            {
+                if (PosField == null || Vec2X == null || Vec2Y == null) return;
+                object pos = PosField.GetValue(e);
+                if (pos == null) return;
+                float px = (float)Vec2X.GetValue(pos);
+                float py = (float)Vec2Y.GetValue(pos);
+                tx = (int)((px + e.width * 0.5f) / 16f);
+                ty = (int)((py + e.height * 0.5f) / 16f);
+            }
+            catch { }
         }
     }
 
@@ -922,10 +1052,16 @@ namespace WorldgenPacketGuard
                 Reply(false, "Invalid teleport command arguments.");
                 return;
             }
-            Main.QueueMainThreadAction(() =>
+            XnaReflect.Queue(() =>
             {
                 try
                 {
+                    XnaReflect.Ensure();
+                    if (XnaReflect.Vec2Ctor == null || XnaReflect.PlayerTeleport == null)
+                    {
+                        Reply(false, "Teleport helpers unavailable.");
+                        return;
+                    }
                     if (world != Main.worldID)
                     {
                         Reply(false, "Active world changed. Refresh the map and try again.");
@@ -953,7 +1089,6 @@ namespace WorldgenPacketGuard
                         return;
                     }
 
-                    // Find the nearest clear standing spot: exact click first, then nudge upward onto surface/floor (up to 16 tiles), then slightly down.
                     int destX = x;
                     int destY = -1;
                     bool hitLava = false;
@@ -962,13 +1097,11 @@ namespace WorldgenPacketGuard
                     {
                         int cy = y + dy;
                         if (!WorldGen.InWorld(destX, cy, 10)) continue;
-                        var candidate = new Microsoft.Xna.Framework.Vector2(destX * 16 + 8 - p.width / 2f, cy * 16 + 8 - p.height / 2f);
-                        if (Collision.LavaCollision(candidate, p.width, p.height))
-                        {
-                            hitLava = true;
-                            continue;
-                        }
-                        if (!Collision.SolidCollision(candidate, p.width, p.height))
+                        object candidate = XnaReflect.Vec2Ctor.Invoke(new object[] { destX * 16 + 8 - p.width / 2f, cy * 16 + 8 - p.height / 2f });
+                        bool inLava = XnaReflect.LavaCol != null && (bool)XnaReflect.LavaCol.Invoke(null, new object[] { candidate, p.width, p.height });
+                        if (inLava) { hitLava = true; continue; }
+                        bool inSolid = XnaReflect.SolidCol != null && (bool)XnaReflect.SolidCol.Invoke(null, new object[] { candidate, p.width, p.height });
+                        if (!inSolid)
                         {
                             destY = cy;
                             break;
@@ -981,12 +1114,16 @@ namespace WorldgenPacketGuard
                         return;
                     }
 
-                    var point = new Microsoft.Xna.Framework.Vector2(destX * 16 + 8 - p.width / 2f, destY * 16 + 8 - p.height / 2f);
-                    p.velocity = Microsoft.Xna.Framework.Vector2.Zero;
+                    float px = destX * 16 + 8 - p.width / 2f;
+                    float py = destY * 16 + 8 - p.height / 2f;
+                    object point = XnaReflect.Vec2Ctor.Invoke(new object[] { px, py });
+                    if (XnaReflect.VelField != null && XnaReflect.Vec2Zero != null)
+                        XnaReflect.VelField.SetValue(p, XnaReflect.Vec2Zero);
                     p.fallStart = destY;
-                    RemoteClient.CheckSection(slot, point);
-                    p.Teleport(point, 1);
-                    NetMessage.SendData(MessageID.TeleportEntity, -1, -1, null, 0, slot, point.X, point.Y, 1);
+                    if (XnaReflect.CheckSection != null)
+                        XnaReflect.CheckSection.Invoke(null, new object[] { slot, point, 1 });
+                    XnaReflect.PlayerTeleport.Invoke(p, new object[] { point, 1, 0 });
+                    NetMessage.SendData(MessageID.TeleportEntity, -1, -1, null, 0, slot, px, py, 1);
                     Reply(true, "", destX, destY, p.name);
                 }
                 catch (Exception ex)
@@ -997,13 +1134,172 @@ namespace WorldgenPacketGuard
         }
     }
 
+    public class TShockerControlCommand : ModCommand
+    {
+        public override string Command => "tshockerctl";
+        public override CommandType Type => CommandType.Console;
+        public override bool IsCaseSensitive => false;
+
+        public override void Action(CommandCaller caller, string input, string[] args)
+        {
+            if (caller.CommandType != CommandType.Console) return;
+            if (args.Length == 0)
+            {
+                Console.WriteLine("[TShocker] tshockerctl actions: broadcast, time, bloodmoon, eclipse, rain, butcher, heal, meteor, hardmode, save, who, status");
+                return;
+            }
+            string action = args[0].ToLowerInvariant();
+            string rest = args.Length > 1 ? string.Join(" ", args, 1, args.Length - 1) : "";
+
+            XnaReflect.Queue(() =>
+            {
+                try
+                {
+                    if (action == "broadcast" || action == "say")
+                    {
+                        if (string.IsNullOrWhiteSpace(rest)) return;
+                        XnaReflect.SayAll("[Server] " + rest, 255, 215, 90);
+                        Console.WriteLine("[Broadcast] " + rest);
+                    }
+                    else if (action == "time")
+                    {
+                        string mode = rest.Trim().ToLowerInvariant();
+                        if (mode == "day" || mode == "dawn") { Main.dayTime = true; Main.time = 0; }
+                        else if (mode == "noon") { Main.dayTime = true; Main.time = 27000; }
+                        else if (mode == "night" || mode == "dusk") { Main.dayTime = false; Main.time = 0; }
+                        else if (mode == "midnight") { Main.dayTime = false; Main.time = 16200; }
+                        else if (double.TryParse(mode, out double ticks)) { Main.time = Math.Max(0, ticks); }
+                        NetMessage.SendData(MessageID.WorldData);
+                        Console.WriteLine("[World] Time set to " + (Main.dayTime ? "Day" : "Night") + " (" + (int)Main.time + ").");
+                    }
+                    else if (action == "bloodmoon")
+                    {
+                        string arg = rest.Trim().ToLowerInvariant();
+                        bool next = arg == "on" || arg == "true" ? true : arg == "off" || arg == "false" ? false : !Main.bloodMoon;
+                        Main.bloodMoon = next;
+                        if (next && Main.dayTime) { Main.dayTime = false; Main.time = 0; }
+                        NetMessage.SendData(MessageID.WorldData);
+                        XnaReflect.SayAll(next ? "The Blood Moon is rising..." : "The Blood Moon has faded.", 255, 90, 90);
+                        Console.WriteLine("[World] Blood Moon " + (next ? "enabled." : "disabled."));
+                    }
+                    else if (action == "eclipse")
+                    {
+                        string arg = rest.Trim().ToLowerInvariant();
+                        bool next = arg == "on" || arg == "true" ? true : arg == "off" || arg == "false" ? false : !Main.eclipse;
+                        Main.eclipse = next;
+                        if (next && !Main.dayTime) { Main.dayTime = true; Main.time = 0; }
+                        NetMessage.SendData(MessageID.WorldData);
+                        XnaReflect.SayAll(next ? "A solar eclipse is happening!" : "The solar eclipse has ended.", 255, 190, 80);
+                        Console.WriteLine("[World] Solar Eclipse " + (next ? "enabled." : "disabled."));
+                    }
+                    else if (action == "rain")
+                    {
+                        string arg = rest.Trim().ToLowerInvariant();
+                        bool next = arg == "on" || arg == "true" ? true : arg == "off" || arg == "false" ? false : !Main.raining;
+                        if (next) { Main.raining = true; Main.rainTime = 24000; Main.maxRaining = 0.65f; }
+                        else { Main.raining = false; Main.rainTime = 0; Main.maxRaining = 0f; }
+                        NetMessage.SendData(MessageID.WorldData);
+                        Console.WriteLine("[World] Rain " + (next ? "started." : "stopped."));
+                    }
+                    else if (action == "hardmode")
+                    {
+                        string arg = rest.Trim().ToLowerInvariant();
+                        bool next = arg == "on" || arg == "true" ? true : arg == "off" || arg == "false" ? false : !Main.hardMode;
+                        if (next && !Main.hardMode) { WorldGen.StartHardmode(); }
+                        else { Main.hardMode = next; }
+                        NetMessage.SendData(MessageID.WorldData);
+                        Console.WriteLine("[World] Hardmode " + (Main.hardMode ? "enabled." : "disabled."));
+                    }
+                    else if (action == "meteor")
+                    {
+                        WorldGen.dropMeteor();
+                        Console.WriteLine("[World] Dropped a meteor!");
+                    }
+                    else if (action == "butcher")
+                    {
+                        bool killFriendly = rest.Trim().ToLowerInvariant() == "friendly" || rest.Trim().ToLowerInvariant() == "all";
+                        int killed = 0;
+                        for (int i = 0; i < Main.maxNPCs; i++)
+                        {
+                            var n = Main.npc[i];
+                            if (n == null || !n.active) continue;
+                            if (!killFriendly && (n.friendly || n.townNPC)) continue;
+                            n.active = false;
+                            NetMessage.SendData(MessageID.SyncNPC, -1, -1, null, i);
+                            killed++;
+                        }
+                        XnaReflect.SayAll("Cleared " + killed + " NPC(s).", 120, 235, 190);
+                        Console.WriteLine("[World] Butchered " + killed + " NPC(s).");
+                    }
+                    else if (action == "heal")
+                    {
+                        int count = 0;
+                        for (int i = 0; i < Main.maxPlayers; i++)
+                        {
+                            var p = Main.player[i];
+                            if (p == null || !p.active || p.dead) continue;
+                            p.statLife = p.statLifeMax2;
+                            p.statMana = p.statManaMax2;
+                            NetMessage.SendData(MessageID.PlayerLifeMana, -1, -1, null, i);
+                            count++;
+                        }
+                        XnaReflect.SayAll("Server healed all online players.", 110, 245, 155);
+                        Console.WriteLine("[Players] Healed " + count + " player(s).");
+                    }
+                    else if (action == "save")
+                    {
+                        Terraria.IO.WorldFile.SaveWorld();
+                        Console.WriteLine("[World] Saved world.");
+                    }
+                    else if (action == "who")
+                    {
+                        int count = 0;
+                        for (int i = 0; i < Main.maxPlayers; i++)
+                        {
+                            var p = Main.player[i];
+                            if (p == null || !p.active) continue;
+                            count++;
+                            XnaReflect.ReadEntityTile(p, out int px, out int py);
+                            Console.WriteLine(" - " + p.name + " (" + px + ", " + py + ") HP " + p.statLife + "/" + p.statLifeMax2);
+                        }
+                        if (count == 0) Console.WriteLine("No players currently online.");
+                        else Console.WriteLine(count + " player(s) online.");
+                    }
+                    else if (action == "status")
+                    {
+                        int pCount = 0;
+                        for (int i = 0; i < Main.maxPlayers; i++) if (Main.player[i] != null && Main.player[i].active) pCount++;
+                        int bCount = 0;
+                        for (int i = 0; i < Main.maxNPCs; i++) if (Main.npc[i] != null && Main.npc[i].active && Main.npc[i].boss) bCount++;
+                        Console.WriteLine("[World] " + Main.worldName + " (" + Main.maxTilesX + "x" + Main.maxTilesY + ") | " + (Main.dayTime ? "Day" : "Night") + " | Players: " + pCount + " | Bosses: " + bCount + " | Hardmode: " + Main.hardMode + " | BloodMoon: " + Main.bloodMoon + " | Rain: " + Main.raining);
+                    }
+                    else
+                    {
+                        Console.WriteLine("[TShocker] Unknown tshockerctl action: " + action);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine("[TShocker] Command error: " + ex.Message);
+                }
+            });
+        }
+    }
+
     public class TShockerLiveTelemetry : ModSystem
     {
         private int _tick = 0;
         private int _lastPlayerCount = -1;
-        private static readonly FieldInfo PosField = typeof(Entity).GetField("position", BindingFlags.Public | BindingFlags.Instance);
-        private static FieldInfo VecXField = null;
-        private static FieldInfo VecYField = null;
+        private bool _loggedErr = false;
+
+        public override void OnWorldLoad()
+        {
+            if (Main.netMode == NetmodeID.Server)
+            {
+                Console.WriteLine("[TSHOCKER_BRIDGE_READY] ${GUARD_VERSION}");
+                Console.WriteLine("[TSHOCKER_TP_READY] ${GUARD_VERSION}");
+            }
+        }
 
         private static string Esc(string s)
         {
@@ -1018,81 +1314,100 @@ namespace WorldgenPacketGuard
                 var value = typeof(Player).GetField(field)?.GetValue(player);
                 if (value == null) return "";
                 var type = value.GetType();
-                return string.Format("#{0:X2}{1:X2}{2:X2}", type.GetProperty("R").GetValue(value),
-                    type.GetProperty("G").GetValue(value), type.GetProperty("B").GetValue(value));
+                var rProp = type.GetProperty("R");
+                var gProp = type.GetProperty("G");
+                var bProp = type.GetProperty("B");
+                if (rProp == null || gProp == null || bProp == null) return "";
+                return string.Format("#{0:X2}{1:X2}{2:X2}", rProp.GetValue(value), gProp.GetValue(value), bProp.GetValue(value));
             }
             catch { return ""; }
-        }
-
-        private static void ReadPlayerTile(Player p, out int tx, out int ty)
-        {
-            tx = 0;
-            ty = 0;
-            try
-            {
-                if (PosField == null) return;
-                object pos = PosField.GetValue(p);
-                if (pos == null) return;
-                if (VecXField == null) VecXField = pos.GetType().GetField("X", BindingFlags.Public | BindingFlags.Instance);
-                if (VecYField == null) VecYField = pos.GetType().GetField("Y", BindingFlags.Public | BindingFlags.Instance);
-                float px = VecXField != null ? (float)VecXField.GetValue(pos) : 0f;
-                float py = VecYField != null ? (float)VecYField.GetValue(pos) : 0f;
-                tx = (int)((px + 10f) / 16f);
-                ty = (int)((py + 21f) / 16f);
-            }
-            catch { }
         }
 
         public override void PostUpdateEverything()
         {
             if (Main.netMode != NetmodeID.Server || WorldGen.generatingWorld) return;
-            _tick++;
-            int activeCount = 0;
-            for (int i = 0; i < Main.maxPlayers; i++)
+            try
             {
-                if (Main.player[i] != null && Main.player[i].active) activeCount++;
-            }
-            if (_tick < 30 && activeCount == _lastPlayerCount) return;
-            _tick = 0;
-            _lastPlayerCount = activeCount;
+                _tick++;
+                int activeCount = 0;
+                for (int i = 0; i < Main.maxPlayers; i++)
+                {
+                    if (Main.player[i] != null && Main.player[i].active) activeCount++;
+                }
+                if (_tick < 30 && activeCount == _lastPlayerCount) return;
+                _tick = 0;
+                _lastPlayerCount = activeCount;
 
-            var sb = new StringBuilder(256);
-            sb.Append("[TSHOCKER_LIVE] {\\"players\\":[");
-            bool first = true;
-            for (int i = 0; i < Main.maxPlayers; i++)
-            {
-                var p = Main.player[i];
-                if (p == null || !p.active) continue;
-                if (!first) sb.Append(',');
-                first = false;
-                ReadPlayerTile(p, out int tx, out int ty);
-                string held = p.HeldItem != null && !p.HeldItem.IsAir ? Esc(p.HeldItem.Name) : "";
-                sb.Append("{\\"id\\":").Append(i)
-                  .Append(",\\"name\\":\\"").Append(Esc(p.name)).Append("\\"")
-                  .Append(",\\"x\\":").Append(tx)
-                  .Append(",\\"y\\":").Append(ty)
-                  .Append(",\\"hp\\":").Append(p.statLife)
-                  .Append(",\\"maxHp\\":").Append(p.statLifeMax2)
-                  .Append(",\\"mp\\":").Append(p.statMana)
-                  .Append(",\\"maxMp\\":").Append(p.statManaMax2)
-                  .Append(",\\"team\\":").Append(p.team)
-                  .Append(",\\"facing\\":").Append(p.direction)
-                  .Append(",\\"colors\\":[\\"").Append(ColorOf(p, "hairColor"))
-                  .Append("\\",\\"").Append(ColorOf(p, "skinColor"))
-                  .Append("\\",\\"").Append(ColorOf(p, "shirtColor"))
-                  .Append("\\",\\"").Append(ColorOf(p, "pantsColor")).Append("\\"]")
-                  .Append(",\\"dead\\":").Append(p.dead ? "true" : "false")
-                  .Append(",\\"item\\":\\"").Append(held).Append("\\"}");
+                var sb = new StringBuilder(512);
+                sb.Append("[TSHOCKER_LIVE] {\\"players\\":[");
+                bool first = true;
+                for (int i = 0; i < Main.maxPlayers; i++)
+                {
+                    var p = Main.player[i];
+                    if (p == null || !p.active) continue;
+                    if (!first) sb.Append(',');
+                    first = false;
+                    XnaReflect.ReadEntityTile(p, out int tx, out int ty);
+                    string held = "";
+                    try { held = p.HeldItem != null && !p.HeldItem.IsAir ? Esc(p.HeldItem.Name) : ""; } catch { }
+                    sb.Append("{\\"id\\":").Append(i)
+                      .Append(",\\"name\\":\\"").Append(Esc(p.name)).Append("\\"")
+                      .Append(",\\"x\\":").Append(tx)
+                      .Append(",\\"y\\":").Append(ty)
+                      .Append(",\\"hp\\":").Append(p.statLife)
+                      .Append(",\\"maxHp\\":").Append(p.statLifeMax2)
+                      .Append(",\\"mp\\":").Append(p.statMana)
+                      .Append(",\\"maxMp\\":").Append(p.statManaMax2)
+                      .Append(",\\"team\\":").Append(p.team)
+                      .Append(",\\"facing\\":").Append(p.direction)
+                      .Append(",\\"colors\\":[\\"").Append(ColorOf(p, "hairColor"))
+                      .Append("\\",\\"").Append(ColorOf(p, "skinColor"))
+                      .Append("\\",\\"").Append(ColorOf(p, "shirtColor"))
+                      .Append("\\",\\"").Append(ColorOf(p, "pantsColor")).Append("\\"]")
+                      .Append(",\\"dead\\":").Append(p.dead ? "true" : "false")
+                      .Append(",\\"item\\":\\"").Append(held).Append("\\"}");
+                }
+                sb.Append("],\\"npcs\\":[");
+                bool firstNpc = true;
+                int npcSent = 0;
+                for (int i = 0; i < Main.maxNPCs && npcSent < 80; i++)
+                {
+                    var n = Main.npc[i];
+                    if (n == null || !n.active || (!n.boss && !n.townNPC)) continue;
+                    if (!firstNpc) sb.Append(',');
+                    firstNpc = false;
+                    npcSent++;
+                    XnaReflect.ReadEntityTile(n, out int nx, out int ny);
+                    string nName = "";
+                    try { nName = Esc(n.GivenOrTypeName); } catch { }
+                    sb.Append("{\\"id\\":").Append(i)
+                      .Append(",\\"name\\":\\"").Append(nName).Append("\\"")
+                      .Append(",\\"x\\":").Append(nx)
+                      .Append(",\\"y\\":").Append(ny)
+                      .Append(",\\"hp\\":").Append(n.life)
+                      .Append(",\\"maxHp\\":").Append(n.lifeMax)
+                      .Append(",\\"boss\\":").Append(n.boss ? "true" : "false")
+                      .Append(",\\"town\\":").Append(n.townNPC ? "true" : "false")
+                      .Append('}');
+                }
+                sb.Append("],\\"world\\":{")
+                  .Append("\\"time\\":").Append((int)Main.time)
+                  .Append(",\\"dayTime\\":").Append(Main.dayTime ? "true" : "false")
+                  .Append(",\\"bloodMoon\\":").Append(Main.bloodMoon ? "true" : "false")
+                  .Append(",\\"eclipse\\":").Append(Main.eclipse ? "true" : "false")
+                  .Append(",\\"rain\\":").Append(Main.raining ? "true" : "false")
+                  .Append(",\\"hardmode\\":").Append(Main.hardMode ? "true" : "false")
+                  .Append("}}");
+                Console.WriteLine(sb.ToString());
             }
-            sb.Append("],\\"world\\":{")
-              .Append("\\"time\\":").Append((int)Main.time)
-              .Append(",\\"dayTime\\":").Append(Main.dayTime ? "true" : "false")
-              .Append(",\\"bloodMoon\\":").Append(Main.bloodMoon ? "true" : "false")
-              .Append(",\\"eclipse\\":").Append(Main.eclipse ? "true" : "false")
-              .Append(",\\"rain\\":").Append(Main.raining ? "true" : "false")
-              .Append(",\\"hardmode\\":").Append(Main.hardMode ? "true" : "false")
-              .Append("}}");
-            Console.WriteLine(sb.ToString());
+            catch (Exception ex)
+            {
+                if (!_loggedErr)
+                {
+                    _loggedErr = true;
+                    Console.WriteLine("[WorldgenPacketGuard] Telemetry error: " + ex.Message);
+                }
+            }
         }
     }
 }
@@ -1188,7 +1503,7 @@ namespace WorldgenPacketGuard
     const clean = cmd.trim();
     if (!clean) return false;
     server.addLog('cmd', 'Console', clean);
-    proc.child.stdin.write(`${clean}\n`);
+    proc.child.stdin.write(`${clean}\r\n`);
     this.emit('log', { serverId: server.id, level: 'cmd', line: clean, ts: new Date().toISOString() });
     return true;
   }

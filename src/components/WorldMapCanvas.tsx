@@ -352,6 +352,19 @@ function Atlas({ serverId, serverStatus, engine, managed, world, meta, players, 
             <Icon/>{(scale > 1 || Icon === Home || Icon === Skull || Icon === Flag) && <b>{label}</b>}
           </div>;
         })}
+        {layers.Players && running && (world.npcs || []).filter(n => typeof n.x === 'number' && typeof n.y === 'number' && n.x > 0 && n.x < cols && n.y > 0 && n.y < rows).map((n, i) => {
+          const pos = project({ x: n.x!, y: n.y! });
+          return n.boss ? (
+            <div key={`boss-${n.id}-${i}`} className="atlas-marker" style={{ left: pos.x, top: pos.y, color: '#ff5d6c' }}>
+              <Skull /><b>{n.name}{n.hp != null && n.maxHp ? ` · ${n.hp}/${n.maxHp}` : ''}</b>
+            </div>
+          ) : (
+            <div key={`npc-${n.id}-${i}`} className="atlas-marker" style={{ left: pos.x, top: pos.y, color: '#64d8a3', opacity: 0.9 }}>
+              <i style={{ width: 6, height: 6, borderRadius: 99, background: '#64d8a3', display: 'inline-block', border: '1px solid #091318' }} />
+              {scale > 0.65 && <b>{n.name}</b>}
+            </div>
+          );
+        })}
         {layers.Players && located.map(p => {
           const pos = project(position(p));
           return <div className="atlas-avatar" key={playerKey(p)} style={{ left: pos.x, top: pos.y }}>

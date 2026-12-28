@@ -8,7 +8,7 @@ import type { ServerPreset } from './presets.ts';
 import { getDataRoot } from './paths.ts';
 import { processManager, type ServerEngine } from './processManager.ts';
 
-export const APP_VERSION = '7.10.2';
+export const APP_VERSION = '7.11.0';
 export const TSHOCK_VERSION = '6.2.1';
 export const TERRARIA_VERSION = '1.4.5.8';
 
@@ -360,7 +360,7 @@ export class ServerInstance {
     invasionSize: number;
     meteorsDropped: number;
     lastSavedAt: string;
-    npcs: Array<{ id: number; name: string; friendly: boolean }>;
+    npcs: Array<{ id: number; name: string; friendly: boolean; boss?: boolean; x?: number; y?: number; hp?: number; maxHp?: number }>;
   };
   groups: GroupManager;
   users: Map<string, UserAccount>;
