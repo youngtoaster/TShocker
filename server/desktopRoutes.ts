@@ -376,14 +376,76 @@ export function createDesktopRoutes() {
     if (!found) return res.status(404).json({ error: 'Modpack not installed.' });
     const modsDir = path.join(getServerDir(server.id), 'Mods');
     fs.mkdirSync(modsDir, { recursive: true });
-    const enabledNames = found.installedModFiles.map((f) => f.replace(/\.tmod$/i, ''));
-    fs.writeFileSync(path.join(modsDir, 'enabled.json'), JSON.stringify(enabledNames, null, 2), 'utf8');
+    const enabledPath = path.join(modsDir, 'enabled.json');
+    const existing = fs.existsSync(enabledPath)
+      ? (() => { try { const p = JSON.parse(fs.readFileSync(enabledPath, 'utf8')); return Array.isArray(p) ? p.map(String) : []; } catch { return []; } })()
+      : [];
+    const preserve = existing.filter((name) => name === 'WorldgenPacketGuard' || name === 'QuickJoinServer');
+    const enabledNames = Array.from(new Set([...preserve, ...found.installedModFiles.map((f) => f.replace(/\.tmod$/i, ''))]));
+    fs.writeFileSync(enabledPath, JSON.stringify(enabledNames, null, 2), 'utf8');
     fs.writeFileSync(path.join(modsDir, 'install.txt'), found.mods.map((m) => m.id).join('\n'), 'utf8');
     const updated = list.map((m) => ({ ...m, active: m.id === targetId }));
     writeInstalledModpacks(server.id, updated);
     server.addLog('info', 'Modpacks', `Activated modpack "${found.title}" (${enabledNames.length} mods enabled).`);
     appStore.saveNow();
-    res.json({ modpacks: updated });
+    res.json({ modpacks: updated, enabledMods: enabledNames });
+  });
+
+  router.post('/servers/:id/modpacks/:modpackId/toggle', (req, res) => {
+    const server = appStore.servers.get(String(req.params.id));
+    if (!server) return res.status(404).json({ error: 'Server not found.' });
+    const targetId = String(req.params.modpackId);
+    const list = readInstalledModpacks(server.id);
+    const found = list.find((m) => m.id === targetId);
+    if (!found) return res.status(404).json({ error: 'Modpack not installed.' });
+
+    const nextActive = typeof req.body?.enabled === 'boolean' ? req.body.enabled : !found.active;
+    const modsDir = path.join(getServerDir(server.id), 'Mods');
+    fs.mkdirSync(modsDir, { recursive: true });
+    const enabledPath = path.join(modsDir, 'enabled.json');
+    let enabledList: string[] = [];
+    try {
+      if (fs.existsSync(enabledPath)) {
+        const parsed = JSON.parse(fs.readFileSync(enabledPath, 'utf8'));
+        if (Array.isArray(parsed)) enabledList = parsed.map(String);
+      }
+    } catch {}
+
+    const packModNames = found.installedModFiles.map((f) => f.replace(/\.tmod$/i, ''));
+    const packSet = new Set(packModNames.map((n) => n.toLowerCase()));
+    const otherActiveModNames = new Set(
+      list
+        .filter((m) => m.id !== targetId && m.active)
+        .flatMap((m) => m.installedModFiles.map((f) => f.replace(/\.tmod$/i, '').toLowerCase()))
+    );
+
+    if (nextActive) {
+      const existingLower = new Set(enabledList.map((n) => n.toLowerCase()));
+      for (const name of packModNames) {
+        if (!existingLower.has(name.toLowerCase())) {
+          enabledList.push(name);
+          existingLower.add(name.toLowerCase());
+        }
+      }
+    } else {
+      enabledList = enabledList.filter((name) => {
+        const lower = name.toLowerCase();
+        if (name === 'WorldgenPacketGuard' || name === 'QuickJoinServer') return true;
+        if (packSet.has(lower) && !otherActiveModNames.has(lower)) return false;
+        return true;
+      });
+    }
+
+    fs.writeFileSync(enabledPath, JSON.stringify(enabledList, null, 2), 'utf8');
+    const updated = list.map((m) => (m.id === targetId ? { ...m, active: nextActive } : m));
+    writeInstalledModpacks(server.id, updated);
+    server.addLog(
+      'info',
+      'Modpacks',
+      `${nextActive ? 'Enabled' : 'Disabled'} modpack "${found.title}" (${packModNames.length} mod(s)).`
+    );
+    appStore.saveNow();
+    res.json({ modpacks: updated, enabledMods: enabledList, active: nextActive, count: packModNames.length });
   });
 
   router.delete('/servers/:id/modpacks/:modpackId', (req, res) => {
@@ -391,11 +453,83 @@ export function createDesktopRoutes() {
     if (!server) return res.status(404).json({ error: 'Server not found.' });
     const targetId = String(req.params.modpackId);
     const list = readInstalledModpacks(server.id);
+    const target = list.find((m) => m.id === targetId);
     const next = list.filter((m) => m.id !== targetId);
+
+    const modsDir = path.join(getServerDir(server.id), 'Mods');
+    const protectedLower = new Set(['worldgenpacketguard.tmod', 'quickjoinserver.tmod']);
+    const sharedByOthers = new Set(
+      next.flatMap((m) => m.installedModFiles.map((f) => path.basename(f).toLowerCase()))
+    );
+
+    const deletedFiles: string[] = [];
+    const keptShared: string[] = [];
+    const removedModNames = new Set<string>();
+
+    if (target && fs.existsSync(modsDir)) {
+      const diskFiles = new Map<string, string>();
+      try {
+        for (const f of fs.readdirSync(modsDir)) {
+          diskFiles.set(f.toLowerCase(), f);
+        }
+      } catch {}
+
+      for (const rawFile of target.installedModFiles) {
+        const base = path.basename(rawFile);
+        const lower = base.toLowerCase();
+        if (protectedLower.has(lower) || sharedByOthers.has(lower)) {
+          keptShared.push(base);
+          continue;
+        }
+        const actualName = diskFiles.get(lower);
+        if (actualName) {
+          const full = path.join(modsDir, actualName);
+          try {
+            fs.unlinkSync(full);
+            deletedFiles.push(actualName);
+            removedModNames.add(actualName.replace(/\.tmod$/i, '').toLowerCase());
+          } catch {}
+        } else {
+          removedModNames.add(base.replace(/\.tmod$/i, '').toLowerCase());
+        }
+      }
+
+      // Clean deleted mods out of enabled.json as well
+      const enabledPath = path.join(modsDir, 'enabled.json');
+      if (fs.existsSync(enabledPath) && removedModNames.size > 0) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(enabledPath, 'utf8'));
+          if (Array.isArray(parsed)) {
+            const nextEnabled = parsed
+              .map(String)
+              .filter((n) => !removedModNames.has(n.toLowerCase()));
+            fs.writeFileSync(enabledPath, JSON.stringify(nextEnabled, null, 2), 'utf8');
+          }
+        } catch {}
+      }
+
+      // Update install.txt cleanly if the deleted pack was active
+      if (target.active) {
+        const installTxt = path.join(modsDir, 'install.txt');
+        const nextActivePack = next.find((m) => m.active);
+        try {
+          if (nextActivePack) {
+            fs.writeFileSync(installTxt, nextActivePack.mods.map((m) => m.id).join('\n'), 'utf8');
+          } else if (fs.existsSync(installTxt)) {
+            fs.unlinkSync(installTxt);
+          }
+        } catch {}
+      }
+    }
+
     writeInstalledModpacks(server.id, next);
-    server.addLog('info', 'Modpacks', `Removed modpack #${targetId} from server manifest.`);
+    server.addLog(
+      'info',
+      'Modpacks',
+      `Deleted modpack "${target?.title || `#${targetId}`}" (${deletedFiles.length} .tmod file(s) removed${keptShared.length ? `, ${keptShared.length} shared kept` : ''}).`
+    );
     appStore.saveNow();
-    res.json({ modpacks: next });
+    res.json({ modpacks: next, deletedCount: deletedFiles.length, keptSharedCount: keptShared.length });
   });
 
   router.post('/servers/:id/modpacks/import-tmods', (req, res) => {

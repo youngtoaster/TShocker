@@ -202,14 +202,39 @@ export default function ModpacksView({ server, jobs, onRefresh, onNotify }: Modp
     }
   };
 
-  const handleRemove = async (packId: string) => {
+  const handleTogglePack = async (packId: string, nextEnabled: boolean, title: string) => {
     try {
-      const res = await apiFetch<{ modpacks: InstalledModpackRecord[] }>(
+      const res = await apiFetch<{ modpacks: InstalledModpackRecord[]; enabledMods: string[]; active: boolean; count: number }>(
+        `/api/servers/${server.id}/modpacks/${packId}/toggle`,
+        { method: 'POST', body: JSON.stringify({ enabled: nextEnabled }) }
+      );
+      setInstalledPacks(res.modpacks);
+      setEnabledMods(res.enabledMods);
+      onNotify(`${res.active ? 'Enabled' : 'Disabled'} "${title}" (${res.count} mods).`);
+      onRefresh();
+    } catch (err: any) {
+      onNotify(err.message, 'error');
+    }
+  };
+
+  const handleRemove = async (packId: string, title: string, fileCount: number) => {
+    const confirmed = window.confirm(
+      `Delete modpack "${title}" and remove its ${fileCount} .tmod file(s) from this server?\n\nShared mods still used by another installed modpack will be kept.`
+    );
+    if (!confirmed) return;
+    try {
+      const res = await apiFetch<{ modpacks: InstalledModpackRecord[]; deletedCount: number; keptSharedCount: number }>(
         `/api/servers/${server.id}/modpacks/${packId}`,
         { method: 'DELETE' }
       );
       setInstalledPacks(res.modpacks);
-      onNotify('Modpack removed from manifest.');
+      loadInstalled();
+      onNotify(
+        `Deleted "${title}" (${res.deletedCount} .tmod file(s) removed` +
+          (res.keptSharedCount ? `, ${res.keptSharedCount} shared kept` : '') +
+          ').'
+      );
+      onRefresh();
     } catch (err: any) {
       onNotify(err.message, 'error');
     }
@@ -688,6 +713,31 @@ export default function ModpacksView({ server, jobs, onRefresh, onNotify }: Modp
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
                       <button
+                        type="button"
+                        role="switch"
+                        aria-checked={pack.active}
+                        onClick={() => handleTogglePack(pack.id, !pack.active, pack.title)}
+                        title={pack.active ? 'Disable modpack mods' : 'Enable modpack mods'}
+                        className={`inline-flex items-center gap-2 px-2.5 py-1.5 text-xs font-medium rounded-lg border cursor-pointer ${
+                          pack.active
+                            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                            : 'border-[#d6d0c4] dark:border-white/10 text-[#586058] dark:text-[#8b98a9] hover:text-[#151b17] dark:hover:text-white'
+                        }`}
+                      >
+                        <span
+                          className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${
+                            pack.active ? 'bg-emerald-600' : 'bg-slate-400/50 dark:bg-white/20'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-3 w-3 rounded-full bg-white transition-transform ${
+                              pack.active ? 'translate-x-3.5' : 'translate-x-0.5'
+                            }`}
+                          />
+                        </span>
+                        {pack.active ? 'Enabled' : 'Disabled'}
+                      </button>
+                      <button
                         onClick={() => triggerInstall(pack.id, pack.title, true)}
                         disabled={Boolean(job)}
                         className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg cursor-pointer disabled:opacity-50 ${
@@ -711,13 +761,14 @@ export default function ModpacksView({ server, jobs, onRefresh, onNotify }: Modp
                       {!pack.active && (
                         <button
                           onClick={() => handleActivate(pack.id)}
-                          className="px-3 py-1.5 text-xs font-medium rounded-lg bg-emerald-700 hover:bg-emerald-600 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white cursor-pointer"
+                          className="px-3 py-1.5 text-xs font-medium rounded-lg border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10 cursor-pointer"
+                          title="Enable only this modpack's mods"
                         >
-                          Activate
+                          Only this
                         </button>
                       )}
                       <button
-                        onClick={() => handleRemove(pack.id)}
+                        onClick={() => handleRemove(pack.id, pack.title, pack.installedModFiles.length)}
                         className="p-1.5 rounded-lg border border-[#d6d0c4] dark:border-white/10 text-[#586058] hover:text-rose-500 cursor-pointer"
                         aria-label="Remove modpack"
                       >
