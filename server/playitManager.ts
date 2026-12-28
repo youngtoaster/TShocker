@@ -73,8 +73,9 @@ class PlayitManager extends EventEmitter {
   private claimInProgress = false;
   private stdoutBuf = '';
   private stderrBuf = '';
-  private logPollTimer: NodeJS.Timeout | null = null;
-  private logReadPos = 0;
+  private ipcRequestId = 1;
+  private loggedTunnels = new Set<string>();
+  private loggedNotices = new Set<string>();
   private tunnels = new Map<string, PlayitTunnel>();
   private logs: Array<{ ts: string; line: string; level: 'info' | 'warn' | 'error' }> = [];
 
@@ -89,9 +90,6 @@ class PlayitManager extends EventEmitter {
   }
   private get secretPath() {
     return path.join(this.dir, 'playit.toml');
-  }
-  private get logFilePath() {
-    return path.join(this.dir, 'playitd.log');
   }
   private get configPath() {
     return path.join(this.dir, 'tshocker-playit.json');
@@ -397,6 +395,102 @@ class PlayitManager extends EventEmitter {
     this.emitUpdate();
   }
 
+  private sendIpc(request: Record<string, unknown>) {
+    if (!this.proc?.stdin.writable) return;
+    try {
+      const id = this.ipcRequestId++;
+      this.proc.stdin.write(`${JSON.stringify({ ipc_version: 3, request_id: id, request })}\n`);
+    } catch {}
+  }
+
+  private applyPlayitLifecycle(lifecycle: any) {
+    if (!lifecycle || typeof lifecycle !== 'object') return;
+    const state = String(lifecycle.state || '');
+    if (state === 'running' && lifecycle.data) {
+      this.status = 'running';
+      const d = lifecycle.data;
+      if (Array.isArray(d.tunnels)) {
+        this.tunnels.clear();
+        for (const t of d.tunnels) {
+          if (!t?.display_address || t.is_disabled) continue;
+          const addr = String(t.display_address);
+          const localTarget = String(t.destination || '');
+          this.tunnels.set(addr.toLowerCase(), {
+            address: addr,
+            localTarget,
+            proto: /\budp\b/i.test(String(t.proto || '')) ? 'udp' : 'tcp',
+          });
+          const key = `${addr}|${localTarget}`;
+          if (!this.loggedTunnels.has(key)) {
+            this.loggedTunnels.add(key);
+            this.pushLog(localTarget ? `Tunnel active: ${addr} -> ${localTarget}` : `Tunnel active: ${addr}`);
+          }
+        }
+      }
+      if (Array.isArray(d.notices) && d.notices.length > 0) {
+        for (const n of d.notices) {
+          const msg = n?.message ? String(n.message) : '';
+          if (msg && !this.loggedNotices.has(msg)) {
+            this.loggedNotices.add(msg);
+            this.pushLog(`[notice] ${msg}`, 'warn');
+          }
+        }
+      }
+      this.emitUpdate();
+    } else if (state === 'starting') {
+      this.status = 'starting';
+      this.emitUpdate();
+    } else if (state === 'waiting_for_secret') {
+      this.status = 'error';
+      this.lastError = 'No valid playit.gg agent secret configured.';
+      this.emitUpdate();
+    } else if (state === 'has_invalid_secret' || state === 'error' || state === 'disabled_over_limit') {
+      this.status = 'error';
+      this.lastError = String(lifecycle.data?.message || state);
+      this.emitUpdate();
+    }
+  }
+
+  private handleIpcLine(line: string) {
+    if (!line.trim().startsWith('{')) {
+      this.pushLog(line, 'info');
+      return;
+    }
+    try {
+      const msg = JSON.parse(line);
+      if (msg.message_kind === 'hello') {
+        // Subscribe immediately to live lifecycle, tunnels, and stats over IPC v3
+        this.sendIpc({ type: 'subscribe' });
+        return;
+      }
+      // playitd IPC v3 wraps responses and events inside { message_kind, data: { ... } }
+      const payload = msg.data && typeof msg.data === 'object' ? msg.data : msg;
+      if (msg.message_kind === 'response' || payload.response) {
+        const resp = payload.response;
+        if (resp?.data?.snapshot?.lifecycle) {
+          this.applyPlayitLifecycle(resp.data.snapshot.lifecycle);
+        }
+        return;
+      }
+      if (msg.message_kind === 'event' || payload.event) {
+        const evt = payload.event;
+        if (evt?.type === 'lifecycle') {
+          this.applyPlayitLifecycle(evt.data);
+          return;
+        }
+        if (evt?.type === 'status' && evt?.data?.last_error?.message) {
+          this.lastError = String(evt.data.last_error.message);
+          this.emitUpdate();
+          return;
+        }
+        // Structured log events duplicate stderr tracing lines; stderr is already captured cleanly.
+        return;
+      }
+    } catch {
+      this.pushLog(line, 'info');
+    }
+  }
+
   start(): { ok: boolean; error?: string; pid?: number } {
     if (!this.isInstalled()) {
       return { ok: false, error: 'playit.gg agent is not installed yet.' };
@@ -410,17 +504,19 @@ class PlayitManager extends EventEmitter {
 
     this.lastError = '';
     this.tunnels.clear();
+    this.loggedTunnels.clear();
+    this.loggedNotices.clear();
+    this.ipcRequestId = 1;
+    this.stdoutBuf = '';
+    this.stderrBuf = '';
     this.status = 'starting';
     this.startedAt = Date.now();
-    this.logReadPos = 0;
 
-    try {
-      fs.writeFileSync(this.logFilePath, '', 'utf8');
-    } catch {}
-
+    // Use --ipc stdio (v3 JSON protocol) to avoid Windows named-pipe Access Denied errors
+    // and stream real-time tunnel addresses, destinations, and lifecycle updates directly!
     const child = spawn(
       this.daemonExe,
-      ['--secret-path', this.secretPath, '--ipc', 'socket', '--log-path', this.logFilePath],
+      ['--secret-path', this.secretPath, '--ipc', 'stdio'],
       {
         cwd: this.dir,
         windowsHide: true,
@@ -431,40 +527,30 @@ class PlayitManager extends EventEmitter {
     this.proc = child;
     this.pushLog(`Starting playitd daemon (PID ${child.pid ?? '?'})...`);
 
-    const readChunk = (chunk: Buffer, isErr: boolean) => {
-      const key = isErr ? 'stderrBuf' : 'stdoutBuf';
-      this[key] += chunk.toString('utf8');
-      const lines = this[key].split(/\r?\n/);
-      this[key] = lines.pop() ?? '';
+    const readStdout = (chunk: Buffer) => {
+      this.stdoutBuf += chunk.toString('utf8');
+      const lines = this.stdoutBuf.split(/\r?\n/);
+      this.stdoutBuf = lines.pop() ?? '';
       for (const l of lines) {
-        if (l.trim()) this.pushLog(l, isErr ? 'warn' : 'info');
+        if (l.trim()) this.handleIpcLine(l.trim());
+      }
+    };
+    const readStderr = (chunk: Buffer) => {
+      this.stderrBuf += chunk.toString('utf8');
+      const lines = this.stderrBuf.split(/\r?\n/);
+      this.stderrBuf = lines.pop() ?? '';
+      for (const l of lines) {
+        const t = l.trim();
+        if (!t) continue;
+        // Skip noisy IPv6-only initial ping failure on IPv4-only networks
+        if (/2602:fbaf|failed to ping tunnel server/i.test(t)) continue;
+        const lvl = /\bERROR\b/.test(t) ? 'error' : /\bWARN\b/.test(t) ? 'warn' : 'info';
+        this.pushLog(t, lvl);
       }
     };
 
-    child.stdout.on('data', (c: Buffer) => readChunk(c, false));
-    child.stderr.on('data', (c: Buffer) => readChunk(c, true));
-
-    // Tail playitd.log because playitd writes tunnel status & addresses to its log file
-    this.logPollTimer = setInterval(() => {
-      try {
-        if (!fs.existsSync(this.logFilePath)) return;
-        const st = fs.statSync(this.logFilePath);
-        if (st.size <= this.logReadPos) return;
-        const len = Math.min(65536, st.size - this.logReadPos);
-        const buf = Buffer.alloc(len);
-        const fd = fs.openSync(this.logFilePath, 'r');
-        fs.readSync(fd, buf, 0, len, this.logReadPos);
-        fs.closeSync(fd);
-        this.logReadPos += len;
-        const lines = buf.toString('utf8').split(/\r?\n/);
-        for (const l of lines) {
-          if (l.trim()) {
-            const lvl = /\berror\b/i.test(l) ? 'error' : /\bwarn\b/i.test(l) ? 'warn' : 'info';
-            this.pushLog(l, lvl);
-          }
-        }
-      } catch {}
-    }, 1000);
+    child.stdout.on('data', readStdout);
+    child.stderr.on('data', readStderr);
 
     // Promote to running once alive for 1.5s without crashing
     setTimeout(() => {
@@ -475,7 +561,6 @@ class PlayitManager extends EventEmitter {
     }, 1500);
 
     child.on('error', (err) => {
-      this.cleanupTimers();
       this.proc = null;
       this.status = 'error';
       this.lastError = err.message;
@@ -484,7 +569,6 @@ class PlayitManager extends EventEmitter {
     });
 
     child.on('exit', (code, signal) => {
-      this.cleanupTimers();
       const wasErr = code !== null && code !== 0 && this.status !== 'stopped';
       this.proc = null;
       this.status = wasErr ? 'error' : 'stopped';
@@ -497,15 +581,7 @@ class PlayitManager extends EventEmitter {
     return { ok: true, pid: child.pid };
   }
 
-  private cleanupTimers() {
-    if (this.logPollTimer) {
-      clearInterval(this.logPollTimer);
-      this.logPollTimer = null;
-    }
-  }
-
   async stop(): Promise<void> {
-    this.cleanupTimers();
     const child = this.proc;
     if (!child) {
       this.status = 'stopped';
@@ -524,9 +600,21 @@ class PlayitManager extends EventEmitter {
         clearTimeout(t);
         resolve();
       };
-      const t = setTimeout(finish, 2500);
+      const t = setTimeout(() => {
+        killTree(child);
+        finish();
+      }, 2000);
       child.once('exit', finish);
-      killTree(child);
+      try {
+        if (child.stdin.writable) {
+          child.stdin.write(`${JSON.stringify({ ipc_version: 3, request_id: this.ipcRequestId++, request: { type: 'stop' } })}\n`);
+          child.stdin.end();
+        } else {
+          killTree(child);
+        }
+      } catch {
+        killTree(child);
+      }
     });
     this.emitUpdate();
   }
