@@ -187,7 +187,6 @@ function generateQuickJoinSource(cfg: QuickJoinModConfig): { buildTxt: string; s
   ].join('\n');
 
   const sourceCs = `using System;
-using System.Linq.Expressions;
 using System.Reflection;
 using Terraria;
 using Terraria.Audio;
@@ -209,6 +208,8 @@ namespace ${MOD_INTERNAL_NAME}
         private const int TargetPort = ${safePort};
         private const string TargetPassword = ${csStringLiteral(safePassword)};
         private const bool ShowAddress = ${cfg.showAddress ? 'true' : 'false'};
+
+        private static QuickJoinSystem _instance;
 
         private bool _pendingJoin;
         private bool _sawCharSelect;
@@ -265,6 +266,7 @@ namespace ${MOD_INTERNAL_NAME}
         {
             if (Main.dedServ)
                 return;
+            _instance = this;
 
             MethodInfo drawMenu = typeof(Main).GetMethod(
                 "DrawMenu",
@@ -278,25 +280,26 @@ namespace ${MOD_INTERNAL_NAME}
 
             Type gameTimeType = ps[0].ParameterType;
             Type origType = typeof(Action<,>).MakeGenericType(typeof(Main), gameTimeType);
-
-            MethodInfo target = typeof(QuickJoinSystem).GetMethod(
-                nameof(OnDrawMenuDispatch),
-                BindingFlags.Instance | BindingFlags.NonPublic);
-
-            ParameterExpression pOrig = Expression.Parameter(origType, "orig");
-            ParameterExpression pSelf = Expression.Parameter(typeof(Main), "self");
-            ParameterExpression pTime = Expression.Parameter(gameTimeType, "gameTime");
-
-            Expression call = Expression.Call(
-                Expression.Constant(this),
-                target,
-                Expression.Convert(pOrig, typeof(Delegate)),
-                pSelf,
-                Expression.Convert(pTime, typeof(object)));
-
             Type hookType = typeof(Action<,,>).MakeGenericType(origType, typeof(Main), gameTimeType);
-            Delegate hook = Expression.Lambda(hookType, call, pOrig, pSelf, pTime).Compile();
+
+            MethodInfo genericHook = typeof(QuickJoinSystem)
+                .GetMethod(nameof(OnDrawMenuTyped), BindingFlags.Static | BindingFlags.NonPublic)
+                .MakeGenericMethod(gameTimeType);
+
+            // Real static delegate (Target == null) required by MonoMod.RuntimeDetour.Hook
+            Delegate hook = Delegate.CreateDelegate(hookType, null, genericHook);
             MonoModHooks.Add(drawMenu, hook);
+        }
+
+        public override void Unload()
+        {
+            _instance = null;
+        }
+
+        private static void OnDrawMenuTyped<TGameTime>(Action<Main, TGameTime> orig, Main self, TGameTime gameTime)
+        {
+            orig(self, gameTime);
+            _instance?.HandleAfterDrawMenu();
         }
 
         private bool EnsureGraphicsReady()
@@ -399,10 +402,8 @@ namespace ${MOD_INTERNAL_NAME}
             return asset.GetType().GetProperty("Value", BindingFlags.Instance | BindingFlags.Public)?.GetValue(asset);
         }
 
-        private void OnDrawMenuDispatch(Delegate orig, Main self, object gameTime)
+        private void HandleAfterDrawMenu()
         {
-            orig.DynamicInvoke(self, gameTime);
-
             try
             {
                 if (!Main.gameMenu)
