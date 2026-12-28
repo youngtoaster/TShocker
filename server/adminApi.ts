@@ -12,6 +12,7 @@ import { REST_ROUTE_CATALOG } from './restRouter.ts';
 import { SERVER_PRESETS, getPresetById } from './presets.ts';
 import { proxyTShockRequest, syncRemoteServerState, validateRemoteUrl } from './remoteProxy.ts';
 import { processManager } from './processManager.ts';
+import { playitManager } from './playitManager.ts';
 import { createDesktopRoutes } from './desktopRoutes.ts';
 import {
   createStudioSession,
@@ -379,6 +380,13 @@ export function createAdminApiRouter() {
       }
       const label = server.engine === 'tmodloader' ? 'tModLoader' : server.engine === 'vanilla' ? 'Official Terraria' : 'TShock';
       server.addLog('info', 'Power', `Started ${label} server (PID ${result.pid}).`);
+      // Auto-start playit.gg public tunnel if configured & enabled
+      if (playitManager.isInstalled() && playitManager.isLinked() && playitManager.readConfig().autoStartWithServer) {
+        if (!playitManager.isRunning()) {
+          const pRes = playitManager.start();
+          if (pRes.ok) server.addLog('info', 'playit.gg', `Auto-started playit.gg tunnel agent (PID ${pRes.pid ?? '?'}).`);
+        }
+      }
     } else if (action === 'stop' || action === 'force-stop') {
       const force = action === 'force-stop';
       if (processManager.isRunning(server.id)) {

@@ -5,6 +5,7 @@ export type NavTab =
   | 'overview'
   | 'modpacks'
   | 'updates'
+  | 'playit'
   | 'console'
   | 'moderation'
   | 'access'
@@ -12,6 +13,40 @@ export type NavTab =
   | 'config'
   | 'plugins'
   | 'install';
+
+export interface PlayitTunnel {
+  address: string;
+  localTarget: string;
+  proto: string;
+}
+
+export interface PlayitConfig {
+  autoStartWithServer: boolean;
+  promptDismissed: boolean;
+  agentName: string;
+  installedVersion: string;
+  lastClaimUrl: string;
+}
+
+export interface PlayitStatus {
+  installed: boolean;
+  linked: boolean;
+  runtimeStatus: 'stopped' | 'starting' | 'running' | 'error';
+  pid: number | null;
+  startedAt: number | null;
+  version: string;
+  installDir: string;
+  secretPath: string;
+  claimInProgress: boolean;
+  claimCode: string;
+  claimUrl: string;
+  claimError: string;
+  tunnels: PlayitTunnel[];
+  publicAddresses: string[];
+  lastError: string;
+  config: PlayitConfig;
+  logs: Array<{ ts: string; line: string; level: 'info' | 'warn' | 'error' }>;
+}
 
 export interface DesktopSettings {
   minimizeToTray: boolean;
@@ -136,7 +171,8 @@ export type JobKind =
   | 'app-update'
   | 'backup'
   | 'server-start'
-  | 'server-stop';
+  | 'server-stop'
+  | 'playit-install';
 
 export interface JobState {
   id: string;

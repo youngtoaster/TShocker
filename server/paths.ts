@@ -56,6 +56,12 @@ export function getSteamCmdDir(): string {
   return dir;
 }
 
+export function getPlayitDir(): string {
+  const dir = path.join(getToolsDir(), 'playit');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
 export function getModpacksDir(): string {
   const dir = path.join(getDataRoot(), 'modpacks');
   fs.mkdirSync(dir, { recursive: true });

@@ -14,7 +14,8 @@ export type JobKind =
   | 'app-update'
   | 'backup'
   | 'server-start'
-  | 'server-stop';
+  | 'server-stop'
+  | 'playit-install';
 
 export type JobStatus = 'running' | 'done' | 'error' | 'cancelled';
 

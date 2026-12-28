@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { appStore, APP_VERSION } from './store.ts';
 import { jobManager } from './jobs.ts';
 import { processManager, checkTcpPortOpen, type ServerEngine } from './processManager.ts';
+import { playitManager } from './playitManager.ts';
 import { getDataRoot, getDotnetDir, getEngineDir, getServerDir, getSteamCmdDir } from './paths.ts';
 import { getSceneTiles, getTileInfoAt, parseTerrariaWorld, renderWorldRegionPng } from './worldParser.ts';
 import { getLanNetworkInfo, readDesktopConfig, writeDesktopConfig } from './network.ts';
@@ -982,6 +983,91 @@ export function createDesktopRoutes() {
     } catch (err: any) {
       return res.status(500).json({ error: err.message });
     }
+  });
+
+  // --- Built-in playit.gg Public Tunnel Agent ---
+  router.get('/playit/status', (_req, res) => {
+    res.json(playitManager.getStatus());
+  });
+
+  router.get('/playit/stream', (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+    res.write(': connected\n\n');
+
+    const send = (status: unknown) => res.write(`data: ${JSON.stringify(status)}\n\n`);
+    send(playitManager.getStatus());
+    const handler = (status: unknown) => send(status);
+    playitManager.on('update', handler);
+    const ping = setInterval(() => res.write(': ping\n\n'), 15000);
+
+    req.on('close', () => {
+      clearInterval(ping);
+      playitManager.off('update', handler);
+    });
+  });
+
+  router.post('/playit/install', async (_req, res) => {
+    try {
+      const result = await playitManager.installAgent();
+      res.status(202).json(result);
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  router.post('/playit/claim/start', (req, res) => {
+    const agentName = String(req.body?.agentName || 'TShocker').trim();
+    const result = playitManager.startClaimFlow(agentName);
+    if (!result.ok) return res.status(400).json(result);
+    res.json({ ...result, status: playitManager.getStatus() });
+  });
+
+  router.post('/playit/claim/cancel', (_req, res) => {
+    playitManager.cancelClaimFlow();
+    res.json({ ok: true, status: playitManager.getStatus() });
+  });
+
+  router.post('/playit/secret', (req, res) => {
+    const key = String(req.body?.secretKey || '').trim();
+    const result = playitManager.saveSecretKey(key);
+    if (!result.ok) return res.status(400).json(result);
+    res.json({ ok: true, status: playitManager.getStatus() });
+  });
+
+  router.post('/playit/unlink', async (_req, res) => {
+    await playitManager.unlink();
+    res.json({ ok: true, status: playitManager.getStatus() });
+  });
+
+  router.put('/playit/config', (req, res) => {
+    const patch: Record<string, unknown> = {};
+    if (typeof req.body?.autoStartWithServer === 'boolean') patch.autoStartWithServer = req.body.autoStartWithServer;
+    if (typeof req.body?.promptDismissed === 'boolean') patch.promptDismissed = req.body.promptDismissed;
+    if (typeof req.body?.agentName === 'string' && req.body.agentName.trim()) patch.agentName = req.body.agentName.trim();
+    const config = playitManager.updateConfig(patch);
+    res.json({ ok: true, config, status: playitManager.getStatus() });
+  });
+
+  router.post('/playit/power', async (req, res) => {
+    const action = String(req.body?.action || '');
+    if (action === 'start') {
+      const r = playitManager.start();
+      if (!r.ok) return res.status(409).json({ error: r.error, status: playitManager.getStatus() });
+      return res.json({ ok: true, pid: r.pid, status: playitManager.getStatus() });
+    }
+    if (action === 'stop') {
+      await playitManager.stop();
+      return res.json({ ok: true, status: playitManager.getStatus() });
+    }
+    if (action === 'restart') {
+      const r = await playitManager.restart();
+      if (!r.ok) return res.status(409).json({ error: r.error, status: playitManager.getStatus() });
+      return res.json({ ok: true, pid: r.pid, status: playitManager.getStatus() });
+    }
+    return res.status(400).json({ error: 'Invalid playit action.' });
   });
 
   return router;

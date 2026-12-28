@@ -21,12 +21,14 @@ import {
   RefreshCw,
   Minimize2,
   Gamepad2,
+  Radio,
 } from 'lucide-react';
 import type {
   AppMeta,
   InstallBundle,
   JobState,
   NavTab,
+  PlayitStatus,
   ServerDetail,
   ServerEngine,
   ServerSummary,
@@ -38,6 +40,7 @@ import LoginGate from './components/LoginGate';
 import OverviewView from './components/OverviewView';
 import ModpacksView from './components/ModpacksView';
 import UpdatesView from './components/UpdatesView';
+import PlayitView from './components/PlayitView';
 import InstallSetupView from './components/InstallSetupView';
 import ConsoleView from './components/ConsoleView';
 import ModerationView from './components/ModerationView';
@@ -52,6 +55,7 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ 
   { id: 'console', label: 'Console', icon: Terminal },
   { id: 'modpacks', label: 'Modpacks', icon: Package },
   { id: 'updates', label: 'Updates & runtime', icon: ArrowUpCircle },
+  { id: 'playit', label: 'Internet (playit)', icon: Radio },
   { id: 'moderation', label: 'Players & bans', icon: Shield },
   { id: 'access', label: 'Accounts & groups', icon: Users },
   { id: 'world', label: 'World & map', icon: Globe },
@@ -81,9 +85,10 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState<{ msg: string; type: 'success' | 'error' } | null>(null);
 
-  // Live jobs + GitHub/server updates
+  // Live jobs + GitHub/server updates + playit.gg tunnel
   const [jobs, setJobs] = useState<JobState[]>([]);
   const [updates, setUpdates] = useState<UpdateStatusResponse | null>(null);
+  const [playitStatus, setPlayitStatus] = useState<PlayitStatus | null>(null);
   const autoInstallJobIdRef = useRef<string | null>(null);
   const autoInstalledTriggeredRef = useRef<string | null>(null);
 
@@ -163,6 +168,13 @@ export default function App() {
     } catch {}
   }, []);
 
+  const refreshPlayit = useCallback(async () => {
+    try {
+      const res = await apiFetch<PlayitStatus>('/api/playit/status');
+      setPlayitStatus(res);
+    } catch {}
+  }, []);
+
   const refreshAll = useCallback(
     async (targetId?: string, silent = false) => {
       if (!studioUser) return;
@@ -200,6 +212,7 @@ export default function App() {
     refreshAll();
     refreshJobs();
     refreshUpdates(false);
+    refreshPlayit();
 
     // Subscribe to live background jobs SSE stream
     const es = studioStream('/api/jobs/stream');
@@ -209,7 +222,17 @@ export default function App() {
         if (Array.isArray(data)) setJobs(data);
       } catch {}
     };
-    return () => es.close();
+    const playitEs = studioStream('/api/playit/stream');
+    playitEs.onmessage = (evt) => {
+      try {
+        const data = JSON.parse(evt.data);
+        if (data && typeof data === 'object' && 'installed' in data) setPlayitStatus(data);
+      } catch {}
+    };
+    return () => {
+      es.close();
+      playitEs.close();
+    };
   }, [studioUser]);
 
   // Refresh server versions when an install/update job finishes
@@ -487,7 +510,7 @@ export default function App() {
               TShocker
             </span>
             <span className="font-mono text-[10px] text-[#586058] dark:text-[#6f7e91]">
-              v{meta?.appVersion || '7.8.1'}
+              v{meta?.appVersion || '7.9.0'}
             </span>
           </div>
         </div>
@@ -735,6 +758,7 @@ export default function App() {
                   dark={dark}
                   updates={updates}
                   jobs={jobs}
+                  playit={playitStatus}
                   onRefresh={() => refreshAll()}
                   onNavigate={setActiveTab}
                   onNotify={notify}
@@ -756,6 +780,15 @@ export default function App() {
                   onRefreshUpdates={refreshUpdates}
                   onStartAppUpdate={handleStartAppUpdate}
                   onInstallAppUpdate={handleInstallAppUpdate}
+                  onNotify={notify}
+                />
+              )}
+              {activeTab === 'playit' && (
+                <PlayitView
+                  server={activeServer}
+                  playit={playitStatus}
+                  jobs={jobs}
+                  onRefreshPlayit={refreshPlayit}
                   onNotify={notify}
                 />
               )}

@@ -1,0 +1,543 @@
+import React, { useState } from 'react';
+import {
+  Radio,
+  Download,
+  Play,
+  Square,
+  RotateCcw,
+  ExternalLink,
+  Copy,
+  Check,
+  KeyRound,
+  Unlink,
+  Loader2,
+  FolderOpen,
+  ShieldCheck,
+  AlertCircle,
+} from 'lucide-react';
+import type { JobState, PlayitStatus, ServerDetail } from '../types';
+import { apiFetch, copyToClipboard, openExternalUrl } from '../lib/api';
+
+interface PlayitViewProps {
+  server: ServerDetail;
+  playit: PlayitStatus | null;
+  jobs: JobState[];
+  onRefreshPlayit: () => Promise<void>;
+  onNotify: (msg: string, type?: 'success' | 'error') => void;
+}
+
+export default function PlayitView({
+  server,
+  playit,
+  jobs,
+  onRefreshPlayit,
+  onNotify,
+}: PlayitViewProps) {
+  const [busy, setBusy] = useState(false);
+  const [agentName, setAgentName] = useState(playit?.config.agentName || 'TShocker');
+  const [showManualKey, setShowManualKey] = useState(false);
+  const [manualKey, setManualKey] = useState('');
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const installJob = jobs.find((j) => j.kind === 'playit-install' && j.status === 'running');
+  const isRunning = playit?.runtimeStatus === 'running' || playit?.runtimeStatus === 'starting';
+
+  const copy = async (text: string, key: string) => {
+    await copyToClipboard(text);
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(null), 1500);
+    onNotify(`Copied ${text}`);
+  };
+
+  const handleInstall = async () => {
+    setBusy(true);
+    try {
+      await apiFetch('/api/playit/install', { method: 'POST' });
+      onNotify('Downloading official signed playit.gg agent. Watch progress below.');
+    } catch (err: any) {
+      onNotify(err.message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleClaim = async () => {
+    setBusy(true);
+    try {
+      const res = await apiFetch<{ claimUrl: string }>('/api/playit/claim/start', {
+        method: 'POST',
+        body: JSON.stringify({ agentName: agentName.trim() || 'TShocker' }),
+      });
+      await onRefreshPlayit();
+      if (res.claimUrl) {
+        openExternalUrl(res.claimUrl);
+        onNotify('Opened playit.gg login & claim page in your browser.');
+      }
+    } catch (err: any) {
+      onNotify(err.message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCancelClaim = async () => {
+    try {
+      await apiFetch('/api/playit/claim/cancel', { method: 'POST' });
+      await onRefreshPlayit();
+    } catch (err: any) {
+      onNotify(err.message, 'error');
+    }
+  };
+
+  const handleSaveManualKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!manualKey.trim()) return;
+    setBusy(true);
+    try {
+      await apiFetch('/api/playit/secret', {
+        method: 'POST',
+        body: JSON.stringify({ secretKey: manualKey.trim() }),
+      });
+      setManualKey('');
+      setShowManualKey(false);
+      await onRefreshPlayit();
+      onNotify('Saved playit.gg agent secret key.');
+    } catch (err: any) {
+      onNotify(err.message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePower = async (action: 'start' | 'stop' | 'restart') => {
+    setBusy(true);
+    try {
+      await apiFetch('/api/playit/power', {
+        method: 'POST',
+        body: JSON.stringify({ action }),
+      });
+      await onRefreshPlayit();
+      onNotify(
+        action === 'start'
+          ? 'playit.gg tunnel agent started.'
+          : action === 'stop'
+          ? 'playit.gg tunnel agent stopped.'
+          : 'playit.gg tunnel agent restarted.'
+      );
+    } catch (err: any) {
+      onNotify(err.message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleAutoStart = async () => {
+    if (!playit) return;
+    try {
+      await apiFetch('/api/playit/config', {
+        method: 'PUT',
+        body: JSON.stringify({ autoStartWithServer: !playit.config.autoStartWithServer }),
+      });
+      await onRefreshPlayit();
+      onNotify(
+        !playit.config.autoStartWithServer
+          ? 'playit.gg will auto-start whenever you start a server.'
+          : 'playit.gg auto-start disabled.'
+      );
+    } catch (err: any) {
+      onNotify(err.message, 'error');
+    }
+  };
+
+  const handleUnlink = async () => {
+    setBusy(true);
+    try {
+      await apiFetch('/api/playit/unlink', { method: 'POST' });
+      await onRefreshPlayit();
+      onNotify('Unlinked playit.gg account.');
+    } catch (err: any) {
+      onNotify(err.message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const statusLabel = !playit?.installed
+    ? 'Not installed'
+    : !playit.linked
+    ? 'Not linked'
+    : playit.runtimeStatus === 'running'
+    ? 'Connected'
+    : playit.runtimeStatus === 'starting'
+    ? 'Connecting'
+    : playit.runtimeStatus === 'error'
+    ? 'Error'
+    : 'Stopped';
+
+  const statusDot =
+    playit?.runtimeStatus === 'running'
+      ? 'bg-emerald-500'
+      : playit?.runtimeStatus === 'starting'
+      ? 'bg-amber-500'
+      : playit?.runtimeStatus === 'error'
+      ? 'bg-rose-500'
+      : 'bg-slate-400 dark:bg-slate-600';
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4 pb-5 border-b border-[#d6d0c4] dark:border-white/10">
+        <div>
+          <h1 className="font-display text-2xl font-semibold tracking-tight text-[#151b17] dark:text-[#e8edf3]">
+            Internet tunnel (playit.gg)
+          </h1>
+          <p className="mt-1 text-sm text-[#586058] dark:text-[#8b98a9]">
+            Open your Terraria, tModLoader, or TShock server to friends online with no router port forwarding and nothing for friends to install.
+          </p>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7] dark:bg-[#131922] text-xs font-mono">
+            <span className={`w-2 h-2 rounded-full ${statusDot}`} />
+            {statusLabel}
+            {playit?.pid ? <span className="text-[#586058] dark:text-[#6f7e91]">PID {playit.pid}</span> : null}
+          </span>
+          {playit?.installDir && window.tshockerDesktop?.openFolder && (
+            <button
+              onClick={() => window.tshockerDesktop?.openFolder(playit.installDir)}
+              className="p-2 rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7] dark:bg-[#131922] hover:bg-[#eae6dd] dark:hover:bg-white/5 cursor-pointer"
+              title="Open playit folder"
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Step 1: Install Agent */}
+      {!playit?.installed && (
+        <section className="rounded-xl border border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7] dark:bg-[#131922] p-6 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="space-y-1 max-w-xl">
+              <h2 className="font-display text-lg font-semibold text-[#151b17] dark:text-[#e8edf3]">
+                Step 1 — Install playit.gg agent
+              </h2>
+              <p className="text-xs text-[#586058] dark:text-[#8b98a9] leading-relaxed">
+                Downloads the official signed Windows x64 binaries (<code className="font-mono">playit.exe</code> &amp; <code className="font-mono">playitd.exe</code>, ~15 MB) straight from <code className="font-mono">playit-cloud/playit-agent</code>. Zero popup terminals.
+              </p>
+            </div>
+            <button
+              onClick={handleInstall}
+              disabled={busy || Boolean(installJob)}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-emerald-700 hover:bg-emerald-600 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white cursor-pointer disabled:opacity-50"
+            >
+              {installJob ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+              {installJob ? `Installing ${Math.round(installJob.percent)}%` : 'Install playit.gg'}
+            </button>
+          </div>
+          {installJob && (
+            <div className="space-y-1.5">
+              <div className="h-2 rounded-full bg-black/10 dark:bg-white/10 overflow-hidden">
+                <div className="h-full bg-emerald-500 rounded-full transition-[width] duration-150" style={{ width: `${installJob.percent}%` }} />
+              </div>
+              <p className="text-xs font-mono text-[#586058] dark:text-[#8b98a9]">{installJob.phase}</p>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Step 2: Login & Claim Agent */}
+      {playit?.installed && !playit.linked && (
+        <section className="rounded-xl border border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7] dark:bg-[#131922] p-6 space-y-4">
+          <div className="space-y-1">
+            <h2 className="font-display text-lg font-semibold text-[#151b17] dark:text-[#e8edf3]">
+              Step 2 — Log in &amp; link your playit.gg account
+            </h2>
+            <p className="text-xs text-[#586058] dark:text-[#8b98a9]">
+              Generates a secure one-time claim link, opens playit.gg in your browser to sign in and approve this PC, and saves the agent key locally.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="block w-full sm:w-60">
+              <span className="text-xs text-[#586058] dark:text-[#8b98a9]">Agent name</span>
+              <input
+                type="text"
+                value={agentName}
+                onChange={(e) => setAgentName(e.target.value)}
+                placeholder="TShocker"
+                disabled={playit.claimInProgress}
+                className="mt-1 w-full px-3 py-2 text-sm font-mono rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117]"
+              />
+            </label>
+            {!playit.claimInProgress ? (
+              <button
+                onClick={handleClaim}
+                disabled={busy}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-emerald-700 hover:bg-emerald-600 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white cursor-pointer disabled:opacity-50"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                Login &amp; link with playit.gg
+              </button>
+            ) : (
+              <button
+                onClick={handleCancelClaim}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border border-rose-500/40 text-rose-600 dark:text-rose-300 cursor-pointer"
+              >
+                Cancel claim
+              </button>
+            )}
+            <button
+              onClick={() => setShowManualKey((v) => !v)}
+              className="px-3 py-2 text-xs font-medium rounded-lg border border-[#d6d0c4] dark:border-white/10 text-[#586058] dark:text-[#8b98a9] hover:text-[#151b17] dark:hover:text-white cursor-pointer"
+            >
+              Paste secret key
+            </button>
+          </div>
+
+          {playit.claimInProgress && playit.claimUrl && (
+            <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 p-4 space-y-2.5 text-xs">
+              <div className="flex items-center gap-2 font-medium text-emerald-800 dark:text-emerald-200">
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                Waiting for you to approve this agent in your browser...
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <code className="flex-1 min-w-0 truncate px-2.5 py-1.5 rounded bg-black/20 font-mono text-[11px] text-[#151b17] dark:text-[#e8edf3]">
+                  {playit.claimUrl}
+                </code>
+                <button
+                  onClick={() => openExternalUrl(playit.claimUrl)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-emerald-700 hover:bg-emerald-600 text-white cursor-pointer"
+                >
+                  <ExternalLink className="w-3 h-3" /> Open browser
+                </button>
+                <button
+                  onClick={() => copy(playit.claimUrl, 'claim-url')}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-emerald-500/40 cursor-pointer"
+                >
+                  {copiedKey === 'claim-url' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {playit.claimError && (
+            <p className="text-xs text-rose-600 dark:text-rose-300 inline-flex items-center gap-1.5">
+              <AlertCircle className="w-3.5 h-3.5" /> {playit.claimError}
+            </p>
+          )}
+
+          {showManualKey && (
+            <form onSubmit={handleSaveManualKey} className="pt-2 border-t border-[#d6d0c4] dark:border-white/10 flex flex-col sm:flex-row gap-2">
+              <input
+                type="password"
+                value={manualKey}
+                onChange={(e) => setManualKey(e.target.value)}
+                placeholder="Paste playit.gg agent secret key"
+                className="flex-1 px-3 py-2 text-xs font-mono rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117]"
+              />
+              <button
+                type="submit"
+                disabled={busy || !manualKey.trim()}
+                className="px-4 py-2 text-xs font-semibold rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white cursor-pointer disabled:opacity-50"
+              >
+                Save key
+              </button>
+            </form>
+          )}
+        </section>
+      )}
+
+      {/* Step 3: Controls & Live Tunnels (installed & linked) */}
+      {playit?.installed && playit.linked && (
+        <>
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+            {/* Agent Controls */}
+            <section className="rounded-xl border border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7] dark:bg-[#131922] p-5 space-y-4 lg:col-span-2">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-emerald-500" />
+                    <h2 className="font-display text-lg font-semibold text-[#151b17] dark:text-[#e8edf3]">
+                      Agent connected · {playit.config.agentName || 'TShocker'}
+                    </h2>
+                  </div>
+                  <p className="text-xs font-mono text-[#586058] dark:text-[#8b98a9]">
+                    playit-agent {playit.version || 'installed'} · {playit.secretPath}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {!isRunning ? (
+                    <button
+                      onClick={() => handlePower('start')}
+                      disabled={busy}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-emerald-700 hover:bg-emerald-600 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white cursor-pointer disabled:opacity-50"
+                    >
+                      <Play className="w-3.5 h-3.5" /> Start tunnel
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => handlePower('stop')}
+                      disabled={busy}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-rose-700 hover:bg-rose-600 text-white cursor-pointer disabled:opacity-50"
+                    >
+                      <Square className="w-3.5 h-3.5" /> Stop tunnel
+                    </button>
+                  )}
+                  <button
+                    onClick={() => handlePower('restart')}
+                    disabled={busy}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-[#d6d0c4] dark:border-white/10 hover:bg-[#eae6dd] dark:hover:bg-white/5 cursor-pointer disabled:opacity-50"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" /> Restart
+                  </button>
+                </div>
+              </div>
+
+              {playit.lastError && (
+                <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-200">
+                  {playit.lastError}
+                </div>
+              )}
+
+              {/* Tunnel Addresses */}
+              <div className="space-y-2 pt-2 border-t border-[#d6d0c4] dark:border-white/10">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#151b17] dark:text-[#e8edf3]">
+                    Public tunnel addresses
+                  </span>
+                  <button
+                    onClick={() => openExternalUrl('https://playit.gg/account/tunnels')}
+                    className="inline-flex items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
+                  >
+                    Manage tunnels on playit.gg <ExternalLink className="w-3 h-3" />
+                  </button>
+                </div>
+                {playit.tunnels.length === 0 ? (
+                  <div className="rounded-lg border border-dashed border-[#d6d0c4] dark:border-white/10 p-4 text-xs text-[#586058] dark:text-[#8b98a9] space-y-1.5">
+                    <p>
+                      {isRunning
+                        ? 'Agent is running. Create a custom TCP tunnel in playit.gg pointing to your server port below — its public address will appear here automatically.'
+                        : 'Start the tunnel agent, then create a TCP tunnel in your playit.gg dashboard pointing to your local server port.'}
+                    </p>
+                    <p className="font-mono text-[#151b17] dark:text-[#e8edf3]">
+                      Local target: 127.0.0.1:{server.port} (TCP · Terraria / tModLoader / TShock)
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {playit.tunnels.map((t) => (
+                      <div
+                        key={t.address}
+                        className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg border border-emerald-500/35 bg-emerald-500/10"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-mono text-sm font-medium text-[#151b17] dark:text-white truncate">
+                            {t.address}
+                          </p>
+                          <p className="text-[11px] font-mono text-[#586058] dark:text-[#8b98a9]">
+                            {t.proto.toUpperCase()} {t.localTarget ? `→ ${t.localTarget}` : ''}
+                          </p>
+                        </div>
+                        <button
+                          onClick={() => copy(t.address, t.address)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-md border border-emerald-500/40 cursor-pointer shrink-0"
+                        >
+                          {copiedKey === t.address ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                          Copy
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </section>
+
+            {/* Preferences & Account */}
+            <section className="rounded-xl border border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7] dark:bg-[#131922] p-5 space-y-4">
+              <h2 className="text-sm font-semibold text-[#151b17] dark:text-[#e8edf3]">Settings</h2>
+              <div className="flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117]">
+                <div className="min-w-0">
+                  <p className="text-xs font-medium text-[#151b17] dark:text-[#e8edf3]">Auto-start with server</p>
+                  <p className="text-[11px] text-[#586058] dark:text-[#8b98a9]">
+                    Launches playit.gg automatically when you start a realm.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={playit.config.autoStartWithServer}
+                  onClick={handleToggleAutoStart}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                    playit.config.autoStartWithServer ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-white/15'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 rounded-full bg-white transition-transform ${
+                      playit.config.autoStartWithServer ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div className="space-y-2 pt-1">
+                <button
+                  onClick={handleInstall}
+                  disabled={busy || Boolean(installJob)}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-[#d6d0c4] dark:border-white/10 hover:bg-[#eae6dd] dark:hover:bg-white/5 cursor-pointer disabled:opacity-50"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  {installJob ? `Updating ${Math.round(installJob.percent)}%` : 'Update playit.gg agent'}
+                </button>
+                <button
+                  onClick={handleUnlink}
+                  disabled={busy}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-rose-500/35 text-rose-600 dark:text-rose-300 hover:bg-rose-500/10 cursor-pointer disabled:opacity-50"
+                >
+                  <Unlink className="w-3.5 h-3.5" />
+                  Unlink account
+                </button>
+              </div>
+            </section>
+          </div>
+
+          {/* Live Agent Output */}
+          <section className="rounded-xl border border-white/10 bg-[#090d12] overflow-hidden">
+            <div className="px-4 py-2.5 border-b border-white/10 flex items-center justify-between text-xs text-slate-300">
+              <span className="inline-flex items-center gap-2 font-medium">
+                <Radio className={`w-3.5 h-3.5 ${isRunning ? 'text-emerald-400' : 'text-slate-500'}`} />
+                playitd agent log
+              </span>
+              <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                {playit.logs.length} lines
+              </span>
+            </div>
+            <div className="p-4 font-mono text-xs leading-relaxed max-h-64 overflow-y-auto space-y-1">
+              {playit.logs.length === 0 ? (
+                <p className="text-slate-500">No agent logs yet. Click Start tunnel to connect.</p>
+              ) : (
+                playit.logs.map((entry, idx) => (
+                  <div key={`${entry.ts}-${idx}`} className="flex items-start gap-3">
+                    <span className="text-slate-500 tabular-nums shrink-0">
+                      {new Date(entry.ts).toLocaleTimeString()}
+                    </span>
+                    <span
+                      className={
+                        entry.level === 'error'
+                          ? 'text-rose-400 break-words min-w-0'
+                          : entry.level === 'warn'
+                          ? 'text-amber-300 break-words min-w-0'
+                          : 'text-slate-200 break-words min-w-0'
+                      }
+                    >
+                      {entry.line}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          </section>
+        </>
+      )}
+    </div>
+  );
+}
