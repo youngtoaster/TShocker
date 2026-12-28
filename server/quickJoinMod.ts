@@ -483,6 +483,7 @@ function generateQuickJoinSource(
 
   const sourceCs = `using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq.Expressions;
 using System.Reflection;
@@ -547,7 +548,13 @@ namespace ${MOD_INTERNAL_NAME}
         private bool _pendingJoin;
         private bool _sawCharSelect;
         private bool _skipAutoSelectOnce;
+        private bool _skipSscAutoSelectOnce;
         private bool _waitingForCharSwitch;
+        private bool _sscHookAttached;
+        private Mod _sscMod;
+        private MethodInfo _sscGetPid;
+        private MethodInfo _tagGetString;
+        private MethodInfo _tagGetList;
         private bool _wasHovered;
         private bool _wasChangeCharHovered;
         private bool _prevMouseLeft;
@@ -805,6 +812,105 @@ namespace ${MOD_INTERNAL_NAME}
         public override void Unload()
         {
             _instance = null;
+        }
+
+        public override void PostSetupContent()
+        {
+            if (Main.dedServ || _sscHookAttached || !AutoSelectFirst)
+                return;
+            try
+            {
+                if (!ModLoader.TryGetMod("SSC", out Mod sscMod) || sscMod == null)
+                    return;
+                _sscMod = sscMod;
+                Assembly sscAsm = sscMod.Code;
+                if (sscAsm == null)
+                    return;
+                Type sscType = sscAsm.GetType("SSC.Core.SSC");
+                Type viewerType = sscAsm.GetType("SSC.Core.ServerViewer");
+                _sscGetPid = sscType?.GetMethod("GetPID", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                MethodInfo calcMethod = viewerType?.GetMethod("Calc", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                if (_sscGetPid == null || calcMethod == null)
+                    return;
+
+                ParameterInfo[] cps = calcMethod.GetParameters();
+                if (cps.Length != 1)
+                    return;
+                Type tagType = cps[0].ParameterType;
+                _tagGetString = tagType.GetMethod("GetString", BindingFlags.Instance | BindingFlags.Public, null, new[] { typeof(string) }, null);
+                foreach (MethodInfo m in tagType.GetMethods(BindingFlags.Instance | BindingFlags.Public))
+                {
+                    if (m.Name == "Get" && m.IsGenericMethodDefinition && m.GetParameters().Length == 1 && m.GetParameters()[0].ParameterType == typeof(string))
+                    {
+                        Type listTagT = typeof(List<>).MakeGenericType(tagType);
+                        _tagGetList = m.MakeGenericMethod(listTagT);
+                        break;
+                    }
+                }
+                if (_tagGetString == null || _tagGetList == null)
+                    return;
+
+                Type origT = typeof(Action<,>).MakeGenericType(viewerType, tagType);
+                Type hookT = typeof(Action<,,>).MakeGenericType(origT, viewerType, tagType);
+                MethodInfo genericHook = typeof(QuickJoinSystem)
+                    .GetMethod(nameof(OnSscCalcTyped), BindingFlags.Static | BindingFlags.NonPublic)
+                    .MakeGenericMethod(viewerType, tagType);
+                Delegate hook = Delegate.CreateDelegate(hookT, null, genericHook);
+                MonoModHooks.Add(calcMethod, hook);
+                _sscHookAttached = true;
+            }
+            catch { }
+        }
+
+        private static void OnSscCalcTyped<TSelf, TTag>(Action<TSelf, TTag> orig, TSelf self, TTag tag)
+        {
+            orig(self, tag);
+            try
+            {
+                QuickJoinSystem inst = _instance;
+                if (inst == null || !AutoSelectFirst || Main.netMode != 1 || inst._sscMod == null || tag == null)
+                    return;
+                if (inst._skipSscAutoSelectOnce)
+                {
+                    // Player intentionally clicked Change Character in Settings — let them choose a new main!
+                    inst._skipSscAutoSelectOnce = false;
+                    return;
+                }
+                string pid = inst._sscGetPid?.Invoke(null, null) as string;
+                if (string.IsNullOrEmpty(pid))
+                    return;
+                object rawList = inst._tagGetList?.Invoke(tag, new object[] { pid });
+                IList list = rawList as IList;
+                if (list == null || list.Count == 0)
+                    return;
+
+                string preferred = LoadLastPlayerName();
+                string chosen = null;
+                string firstValid = null;
+                foreach (object entry in list)
+                {
+                    if (entry == null) continue;
+                    string cName = inst._tagGetString?.Invoke(entry, new object[] { "name" }) as string;
+                    if (string.IsNullOrWhiteSpace(cName)) continue;
+                    firstValid ??= cName;
+                    if (!string.IsNullOrEmpty(preferred) && string.Equals(cName, preferred, StringComparison.OrdinalIgnoreCase))
+                    {
+                        chosen = cName;
+                        break;
+                    }
+                }
+                chosen ??= firstValid;
+                if (string.IsNullOrWhiteSpace(chosen))
+                    return;
+
+                SaveLastPlayerName(chosen);
+                ModPacket pkt = inst._sscMod.GetPacket(256);
+                pkt.Write((byte)2); // SSC.Core.MessageID.GoGoSSC
+                pkt.Write(pid);
+                pkt.Write(chosen);
+                pkt.Send(-1, -1);
+            }
+            catch { }
         }
 
         private static void OnDrawInvBGFloatTyped<TSb, TColor>(
@@ -1490,6 +1596,7 @@ namespace ${MOD_INTERNAL_NAME}
                 PlayMenuSound(SoundID.MenuOpen);
                 Main.ingameOptionsWindow = false;
                 _skipAutoSelectOnce = true;
+                _skipSscAutoSelectOnce = true;
                 _waitingForCharSwitch = true;
                 _sawCharSelect = false;
                 try
