@@ -340,6 +340,19 @@ class ProcessManager extends EventEmitter {
 
     let cmdDir: string | null = null;
     if (engine === 'tmodloader') {
+      // Apply any staged QuickJoinServer.tmod built while the previous server instance was running
+      try {
+        const modsDir = path.join(serverDir, 'Mods');
+        const pendingQjm = path.join(modsDir, 'QuickJoinServer.tmod.pending');
+        const liveQjm = path.join(modsDir, 'QuickJoinServer.tmod');
+        if (fs.existsSync(pendingQjm)) {
+          fs.copyFileSync(pendingQjm, liveQjm);
+          fs.unlinkSync(pendingQjm);
+          server.addLog('info', 'QuickJoin', 'Applied staged QuickJoinServer.tmod update.');
+        }
+      } catch (err: any) {
+        server.addLog('warn', 'QuickJoin', `Could not apply staged QuickJoinServer update: ${err?.message || err}`);
+      }
       cmdDir = path.join(serverDir, '.tshocker-cmd');
       try {
         fs.rmSync(cmdDir, { recursive: true, force: true });

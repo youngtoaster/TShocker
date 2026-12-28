@@ -46,6 +46,7 @@ export interface QuickJoinModStatus {
   config: QuickJoinModConfig;
   tmodExists: boolean;
   tmodPath: string;
+  pendingBuild: boolean;
   enabledInJson: boolean;
   serverRunning: boolean;
   needsRestart: boolean;
@@ -414,9 +415,11 @@ export function getQuickJoinModStatus(server: ServerInstance, lastBuildError = '
   const serverDir = getServerDir(server.id);
   const modsDir = path.join(serverDir, 'Mods');
   const tmodPath = path.join(modsDir, `${MOD_INTERNAL_NAME}.tmod`);
+  const pendingPath = `${tmodPath}.pending`;
   const cfg = readQuickJoinConfig(server);
   const enabledList = readEnabledJson(modsDir);
-  const tmodExists = fs.existsSync(tmodPath);
+  const tmodExists = fs.existsSync(tmodPath) || fs.existsSync(pendingPath);
+  const pendingBuild = fs.existsSync(pendingPath);
   const enabledInJson = enabledList.includes(MOD_INTERNAL_NAME);
   const serverRunning = processManager.isRunning(server.id);
   const supported = server.engine === 'tmodloader';
@@ -431,9 +434,10 @@ export function getQuickJoinModStatus(server: ServerInstance, lastBuildError = '
     config: cfg,
     tmodExists,
     tmodPath,
+    pendingBuild,
     enabledInJson,
     serverRunning,
-    needsRestart: Boolean(serverRunning && (dirty || (cfg.enabled && tmodExists))),
+    needsRestart: Boolean(serverRunning && (pendingBuild || dirty || (cfg.enabled && tmodExists))),
     lastBuildError,
   };
 }
@@ -2222,9 +2226,13 @@ export async function saveAndBuildQuickJoinMod(
 
   const tmpRoot = path.join(serverDir, '.qjm-build');
   const modSrc = path.join(tmpRoot, MOD_INTERNAL_NAME);
+  const stageDir = path.join(tmpRoot, 'stage');
+  const stagedTmod = path.join(stageDir, 'Mods', `${MOD_INTERNAL_NAME}.tmod`);
+  const pendingPath = `${tmodPath}.pending`;
   try {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
     fs.mkdirSync(modSrc, { recursive: true });
+    fs.mkdirSync(path.join(stageDir, 'Mods'), { recursive: true });
     fs.mkdirSync(modsDir, { recursive: true });
 
     const logoPath = getQuickJoinAssetPath(server.id, 'logo');
@@ -2256,8 +2264,9 @@ export async function saveAndBuildQuickJoinMod(
 
     server.addLog('info', 'QuickJoin', `Building ${MOD_INTERNAL_NAME} v${next.version} (${next.label} -> ${next.host}:${next.port})...`);
 
+    // Always compile into an isolated stage directory so a running server holding a lock on Mods/QuickJoinServer.tmod never breaks the build!
     const result = await new Promise<{ code: number | null; out: string }>((resolve) => {
-      const child = spawn(spec.cmd, [spec.args[0], '-build', modSrc, '-tmlsavedirectory', serverDir], {
+      const child = spawn(spec.cmd, [spec.args[0], '-build', modSrc, '-tmlsavedirectory', stageDir], {
         cwd: spec.cwd || getEngineDir('tmodloader'),
         env,
         windowsHide: true,
@@ -2280,18 +2289,44 @@ export async function saveAndBuildQuickJoinMod(
       });
     });
 
-    if (result.code !== 0 || !fs.existsSync(tmodPath)) {
+    if (result.code !== 0 || !fs.existsSync(stagedTmod)) {
       const tail = result.out.trim().split(/\r?\n/).filter(Boolean).slice(-6).join(' | ');
       const errMsg = tail || `tModLoader -build exited with code ${result.code}`;
       server.addLog('error', 'QuickJoin', `Build failed: ${errMsg}`);
       return { ok: false, status: getQuickJoinModStatus(server, errMsg), error: errMsg };
     }
 
+    let staged = false;
+    if (processManager.isRunning(server.id)) {
+      fs.copyFileSync(stagedTmod, pendingPath);
+      staged = true;
+    } else {
+      try {
+        fs.copyFileSync(stagedTmod, tmodPath);
+        try { if (fs.existsSync(pendingPath)) fs.unlinkSync(pendingPath); } catch {}
+      } catch (copyErr: any) {
+        if (copyErr?.code === 'EBUSY' || copyErr?.code === 'EPERM' || copyErr?.code === 'EACCES') {
+          fs.copyFileSync(stagedTmod, pendingPath);
+          staged = true;
+        } else {
+          throw copyErr;
+        }
+      }
+    }
+
     next.lastBuiltAt = new Date().toISOString();
     next.lastBuiltHash = nextHash;
     writeQuickJoinConfig(serverDir, next);
     setQuickJoinModEnabled(server, true);
-    server.addLog('info', 'QuickJoin', `Built ${MOD_INTERNAL_NAME} v${next.version} -> ${next.host}:${next.port} (enabled in enabled.json).`);
+    if (staged) {
+      server.addLog(
+        'info',
+        'QuickJoin',
+        `Built ${MOD_INTERNAL_NAME} v${next.version} (staged as .pending while server is running). Restart to apply.`
+      );
+    } else {
+      server.addLog('info', 'QuickJoin', `Built ${MOD_INTERNAL_NAME} v${next.version} -> ${next.host}:${next.port} (enabled in enabled.json).`);
+    }
     return { ok: true, status: getQuickJoinModStatus(server) };
   } catch (err: any) {
     const errMsg = err?.message || 'Failed to build QuickJoinServer mod.';

@@ -522,8 +522,10 @@ export default function PlayitView({
       setQjmStatus(res.status);
       if (nextEnabled) {
         onNotify(
-          `Built QuickJoinServer v${res.status.config.version} and enabled it on ${server.name}.` +
-            (res.status.serverRunning ? ' Restart server to push to players.' : '')
+          res.status.pendingBuild
+            ? `Built QuickJoinServer v${res.status.config.version} (staged). Restart ${server.name} to apply.`
+            : `Built QuickJoinServer v${res.status.config.version} and enabled it on ${server.name}.` +
+                (res.status.serverRunning ? ' Restart server to push to players.' : '')
         );
       } else {
         onNotify(`Disabled Quick-Join menu button mod on ${server.name}.`);
@@ -1417,10 +1419,37 @@ export default function PlayitView({
                 </div>
               )}
 
-              {qjmStatus.needsRestart && qjmStatus.tmodExists && (
-                <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200 flex items-center gap-2">
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                  Restart <strong>{server.name}</strong> to load v{qjmStatus.config.version} and push it to players on rejoin.
+              {(qjmStatus.needsRestart || qjmStatus.pendingBuild) && qjmStatus.tmodExists && (
+                <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-2">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {qjmStatus.pendingBuild
+                        ? <><strong>v{qjmStatus.config.version}</strong> is built &amp; staged. Restart <strong>{server.name}</strong> to swap it in and push to players.</>
+                        : <>Restart <strong>{server.name}</strong> to load v{qjmStatus.config.version} and push it to players on rejoin.</>}
+                    </span>
+                  </span>
+                  {qjmStatus.serverRunning && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await apiFetch(`/api/servers/${server.id}/power`, {
+                            method: 'POST',
+                            body: JSON.stringify({ action: 'restart' }),
+                          });
+                          onNotify(`Restarting ${server.name} to apply QuickJoinServer v${qjmStatus.config.version}...`);
+                          await onRefreshServer();
+                        } catch (err: any) {
+                          onNotify(err.message, 'error');
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-500 text-white font-medium cursor-pointer shrink-0"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      Restart now
+                    </button>
+                  )}
                 </div>
               )}
 

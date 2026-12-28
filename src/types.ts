@@ -342,6 +342,7 @@ export interface QuickJoinModStatus {
   config: QuickJoinModConfig;
   tmodExists: boolean;
   tmodPath: string;
+  pendingBuild?: boolean;
   enabledInJson: boolean;
   serverRunning: boolean;
   needsRestart: boolean;
