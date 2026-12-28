@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Radio,
   Download,
@@ -16,8 +16,10 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowRight,
+  Zap,
+  Hammer,
 } from 'lucide-react';
-import type { JobState, PlayitStatus, ServerDetail } from '../types';
+import type { JobState, PlayitStatus, QuickJoinModStatus, ServerDetail } from '../types';
 import { apiFetch, copyToClipboard, openExternalUrl } from '../lib/api';
 
 interface PlayitViewProps {
@@ -50,6 +52,92 @@ export default function PlayitView({
   const [showManualKey, setShowManualKey] = useState(false);
   const [manualKey, setManualKey] = useState('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Quick-Join Main Menu Mod state
+  const [qjmStatus, setQjmStatus] = useState<QuickJoinModStatus | null>(null);
+  const [qjmBusy, setQjmBusy] = useState(false);
+  const [qjmLabel, setQjmLabel] = useState('');
+  const [qjmHost, setQjmHost] = useState('');
+  const [qjmPort, setQjmPort] = useState(String(server.port || 7777));
+  const [qjmShowAddr, setQjmShowAddr] = useState(true);
+  const [qjmIncludePw, setQjmIncludePw] = useState(false);
+  const [qjmPassword, setQjmPassword] = useState('');
+  const [qjmError, setQjmError] = useState('');
+  const [qjmLoadedFor, setQjmLoadedFor] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await apiFetch<QuickJoinModStatus>(`/api/servers/${server.id}/quick-join-mod`);
+        if (cancelled) return;
+        setQjmStatus(res);
+        setQjmError(res.lastBuildError || '');
+        if (qjmLoadedFor !== server.id) {
+          setQjmLabel(res.config.label || `JOIN ${(server.name || 'SERVER').toUpperCase()}`);
+          setQjmHost(res.config.host || '');
+          setQjmPort(String(res.config.port || server.port || 7777));
+          setQjmShowAddr(res.config.showAddress !== false);
+          setQjmIncludePw(Boolean(res.config.includePassword));
+          setQjmPassword(res.config.password || '');
+          setQjmLoadedFor(server.id);
+        }
+      } catch {}
+    })();
+    return () => { cancelled = true; };
+  }, [server.id, server.name, server.port, qjmLoadedFor]);
+
+  const applyPlayitAddress = () => {
+    const first = playit?.tunnels?.[0]?.address || playit?.publicAddresses?.[0] || '';
+    if (!first) return;
+    const m = first.match(/^(.+):(\d{1,5})$/);
+    if (m) {
+      setQjmHost(m[1]);
+      setQjmPort(m[2]);
+    } else {
+      setQjmHost(first);
+      setQjmPort(String(server.port || 7777));
+    }
+    onNotify(`Filled address from playit.gg (${first}).`);
+  };
+
+  const handleQjmSave = async (nextEnabled: boolean, forceRebuild = false) => {
+    setQjmBusy(true);
+    setQjmError('');
+    try {
+      const res = await apiFetch<{ ok: boolean; status: QuickJoinModStatus; error?: string }>(
+        `/api/servers/${server.id}/quick-join-mod`,
+        {
+          method: 'PUT',
+          body: JSON.stringify({
+            enabled: nextEnabled,
+            label: qjmLabel.trim() || `JOIN ${(server.name || 'SERVER').toUpperCase()}`,
+            host: qjmHost.trim(),
+            port: Number(qjmPort) || server.port || 7777,
+            showAddress: qjmShowAddr,
+            includePassword: qjmIncludePw,
+            password: qjmPassword,
+            forceRebuild,
+          }),
+        }
+      );
+      setQjmStatus(res.status);
+      if (nextEnabled) {
+        onNotify(
+          `Built QuickJoinServer v${res.status.config.version} and enabled it on ${server.name}.` +
+            (res.status.serverRunning ? ' Restart server to push to players.' : '')
+        );
+      } else {
+        onNotify(`Disabled Quick-Join menu button mod on ${server.name}.`);
+      }
+      await onRefreshServer();
+    } catch (err: any) {
+      setQjmError(err.message);
+      onNotify(err.message, 'error');
+    } finally {
+      setQjmBusy(false);
+    }
+  };
 
   const installJob = jobs.find((j) => j.kind === 'playit-install' && j.status === 'running');
   const isRunning = playit?.runtimeStatus === 'running' || playit?.runtimeStatus === 'starting';
@@ -633,6 +721,245 @@ export default function PlayitView({
           </section>
         </>
       )}
+
+      {/* Quick-Join Main Menu Button Mod (tModLoader) */}
+      <section className="rounded-xl border border-[#d6d0c4] dark:border-white/10 bg-[#fbfaf7] dark:bg-[#131922] p-5 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-1 max-w-2xl">
+            <div className="flex items-center gap-2 flex-wrap">
+              <Zap className="w-4 h-4 text-amber-500" />
+              <h2 className="font-display text-lg font-semibold text-[#151b17] dark:text-[#e8edf3]">
+                Quick-Join menu button mod
+              </h2>
+              {qjmStatus?.tmodExists && (
+                <span className="px-2 py-0.5 rounded text-[11px] font-mono tabular-nums bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                  v{qjmStatus.config.version}
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-[#586058] dark:text-[#8b98a9] leading-relaxed">
+              Automatically builds a lightweight <code className="font-mono">side = Both</code> mod (<code className="font-mono">QuickJoinServer.tmod</code>) that players download the first time they join. It adds a glowing auto-connect button right on their tModLoader main menu — and rebuilding bumps the version so rejoining players auto-update.
+            </p>
+          </div>
+          <div className="flex items-center gap-3 shrink-0">
+            <span className="text-xs font-medium text-[#586058] dark:text-[#8b98a9]">
+              {qjmStatus?.config.enabled ? 'Enabled' : 'Disabled'}
+            </span>
+            <button
+              type="button"
+              role="switch"
+              disabled={qjmBusy || !qjmStatus?.supported}
+              aria-checked={Boolean(qjmStatus?.config.enabled)}
+              onClick={() => {
+                const wantEnable = !qjmStatus?.config.enabled;
+                if (wantEnable && !qjmHost.trim() && (playit?.tunnels?.[0]?.address || playit?.publicAddresses?.[0])) {
+                  const first = playit?.tunnels?.[0]?.address || playit?.publicAddresses?.[0] || '';
+                  const m = first.match(/^(.+):(\d{1,5})$/);
+                  if (m) {
+                    setQjmHost(m[1]);
+                    setQjmPort(m[2]);
+                  } else {
+                    setQjmHost(first);
+                  }
+                  setQjmBusy(true);
+                  setQjmError('');
+                  void apiFetch<{ ok: boolean; status: QuickJoinModStatus }>(
+                    `/api/servers/${server.id}/quick-join-mod`,
+                    {
+                      method: 'PUT',
+                      body: JSON.stringify({
+                        enabled: true,
+                        label: qjmLabel.trim() || `JOIN ${(server.name || 'SERVER').toUpperCase()}`,
+                        host: m ? m[1] : first,
+                        port: m ? Number(m[2]) : Number(qjmPort) || server.port || 7777,
+                        showAddress: qjmShowAddr,
+                        includePassword: qjmIncludePw,
+                        password: qjmPassword,
+                      }),
+                    }
+                  )
+                    .then((res) => {
+                      setQjmStatus(res.status);
+                      onNotify(`Built QuickJoinServer v${res.status.config.version} using ${first}.`);
+                      void onRefreshServer();
+                    })
+                    .catch((err: any) => {
+                      setQjmError(err.message);
+                      onNotify(err.message, 'error');
+                    })
+                    .finally(() => setQjmBusy(false));
+                  return;
+                }
+                void handleQjmSave(wantEnable, false);
+              }}
+              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-40 ${
+                qjmStatus?.config.enabled ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-white/15'
+              }`}
+            >
+              <span
+                className={`inline-block h-4 w-4 rounded-full bg-white transition-transform ${
+                  qjmStatus?.config.enabled ? 'translate-x-6' : 'translate-x-1'
+                }`}
+              />
+            </button>
+          </div>
+        </div>
+
+        {!qjmStatus?.supported && qjmStatus && (
+          <div className="rounded-lg border border-slate-500/30 bg-slate-500/10 px-3.5 py-2.5 text-xs text-[#151b17] dark:text-slate-300 flex items-center gap-2">
+            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+            {qjmStatus.unsupportedReason}
+          </div>
+        )}
+
+        {qjmStatus?.supported && (
+          <div className="grid grid-cols-1 lg:grid-cols-5 gap-5">
+            {/* Form */}
+            <div className="lg:col-span-3 space-y-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block">
+                  <span className="text-xs text-[#586058] dark:text-[#8b98a9]">Button label</span>
+                  <input
+                    type="text"
+                    maxLength={32}
+                    value={qjmLabel}
+                    onChange={(e) => setQjmLabel(e.target.value)}
+                    placeholder="JOIN GOATOPIA"
+                    className="mt-1 w-full px-3 py-2 text-xs font-mono rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117]"
+                  />
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  <label className="block col-span-2">
+                    <span className="text-xs text-[#586058] dark:text-[#8b98a9]">Host / IP</span>
+                    <input
+                      type="text"
+                      value={qjmHost}
+                      onChange={(e) => setQjmHost(e.target.value)}
+                      placeholder="example.tun.ply.gg"
+                      className="mt-1 w-full px-3 py-2 text-xs font-mono rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117]"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="text-xs text-[#586058] dark:text-[#8b98a9]">Port</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={65535}
+                      value={qjmPort}
+                      onChange={(e) => setQjmPort(e.target.value)}
+                      className="mt-1 w-full px-3 py-2 text-xs font-mono tabular-nums rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117]"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                {(playit?.tunnels?.[0]?.address || playit?.publicAddresses?.[0]) && (
+                  <button
+                    type="button"
+                    onClick={applyPlayitAddress}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/15 cursor-pointer"
+                  >
+                    <Radio className="w-3 h-3" />
+                    Use playit address
+                  </button>
+                )}
+                <label className="inline-flex items-center gap-2 cursor-pointer text-[#586058] dark:text-[#8b98a9]">
+                  <input
+                    type="checkbox"
+                    checked={qjmShowAddr}
+                    onChange={(e) => setQjmShowAddr(e.target.checked)}
+                    className="rounded"
+                  />
+                  Show address under button
+                </label>
+                <label className="inline-flex items-center gap-2 cursor-pointer text-[#586058] dark:text-[#8b98a9]">
+                  <input
+                    type="checkbox"
+                    checked={qjmIncludePw}
+                    onChange={(e) => setQjmIncludePw(e.target.checked)}
+                    className="rounded"
+                  />
+                  Auto-fill server password
+                </label>
+              </div>
+
+              {qjmIncludePw && (
+                <label className="block max-w-xs">
+                  <span className="text-xs text-[#586058] dark:text-[#8b98a9]">Embedded password</span>
+                  <input
+                    type="password"
+                    value={qjmPassword}
+                    onChange={(e) => setQjmPassword(e.target.value)}
+                    placeholder="Server password"
+                    className="mt-1 w-full px-3 py-2 text-xs font-mono rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec] dark:bg-[#0d1117]"
+                  />
+                </label>
+              )}
+
+              {qjmError && (
+                <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-200 break-words">
+                  {qjmError}
+                </div>
+              )}
+
+              {qjmStatus.needsRestart && qjmStatus.tmodExists && (
+                <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200 flex items-center gap-2">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  Restart <strong>{server.name}</strong> to load v{qjmStatus.config.version} and push it to players on rejoin.
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={qjmBusy || !qjmHost.trim()}
+                  onClick={() => handleQjmSave(true, true)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-emerald-700 hover:bg-emerald-600 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white cursor-pointer disabled:opacity-50"
+                >
+                  {qjmBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Hammer className="w-3.5 h-3.5" />}
+                  {qjmStatus.tmodExists ? 'Rebuild & bump version' : 'Build & enable mod'}
+                </button>
+                {qjmStatus.tmodExists && (
+                  <span className="text-[11px] font-mono text-[#586058] dark:text-[#8b98a9]">
+                    {qjmStatus.enabledInJson ? 'Active in enabled.json' : 'Disabled in enabled.json'} · v{qjmStatus.config.version}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* Live Button Preview */}
+            <div className="lg:col-span-2 flex flex-col items-center justify-center rounded-xl border border-white/10 bg-[#0b1019] p-6 space-y-3">
+              <span className="text-[11px] font-mono text-slate-400">Main menu preview</span>
+              <div
+                className="relative w-full max-w-[300px] px-6 py-4 text-center select-none transition-transform duration-150 hover:scale-[1.03]"
+                style={{
+                  background: 'linear-gradient(180deg, rgba(16,48,42,0.96) 0%, rgba(7,16,24,0.98) 100%)',
+                  border: '3px solid #ffd048',
+                  boxShadow:
+                    '0 0 0 2px rgba(36,232,152,0.35), 0 0 22px rgba(255,208,72,0.28), 0 0 38px rgba(64,224,255,0.18)',
+                }}
+              >
+                <span className="absolute -top-1 -left-1 w-2 h-2 bg-amber-300" />
+                <span className="absolute -top-1 -right-1 w-2 h-2 bg-amber-300" />
+                <span className="absolute -bottom-1 -left-1 w-2 h-2 bg-amber-300" />
+                <span className="absolute -bottom-1 -right-1 w-2 h-2 bg-amber-300" />
+                <div className="font-display text-lg font-bold tracking-wide text-amber-200 drop-shadow">
+                  {qjmLabel.trim() || `JOIN ${(server.name || 'SERVER').toUpperCase()}`}
+                </div>
+                <div className="mt-0.5 text-[11px] font-mono text-emerald-300 truncate">
+                  {qjmShowAddr
+                    ? `${qjmHost.trim() || 'your-server.ply.gg'}:${qjmPort || server.port || 7777}`
+                    : 'Click to auto-connect'}
+                </div>
+              </div>
+              <p className="text-[11px] text-slate-500 text-center max-w-[260px]">
+                In-game adds an animated gold/emerald/cyan halo, diagonal shimmer sweep, hover zoom, and Terraria menu sounds.
+              </p>
+            </div>
+          </div>
+        )}
+      </section>
     </div>
   );
 }

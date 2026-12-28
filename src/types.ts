@@ -303,6 +303,31 @@ export interface SystemInfo {
   runningServers: string[];
 }
 
+export interface QuickJoinModConfig {
+  enabled: boolean;
+  label: string;
+  host: string;
+  port: number;
+  password: string;
+  includePassword: boolean;
+  showAddress: boolean;
+  version: string;
+  lastBuiltAt: string | null;
+  lastBuiltHash: string;
+}
+
+export interface QuickJoinModStatus {
+  supported: boolean;
+  unsupportedReason: string;
+  config: QuickJoinModConfig;
+  tmodExists: boolean;
+  tmodPath: string;
+  enabledInJson: boolean;
+  serverRunning: boolean;
+  needsRestart: boolean;
+  lastBuildError: string;
+}
+
 export interface PermissionNode {
   node: string;
   category: string;

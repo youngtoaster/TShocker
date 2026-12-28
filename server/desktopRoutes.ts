@@ -6,6 +6,7 @@ import { appStore, APP_VERSION } from './store.ts';
 import { jobManager } from './jobs.ts';
 import { processManager, checkTcpPortOpen, type ServerEngine } from './processManager.ts';
 import { playitManager } from './playitManager.ts';
+import { getQuickJoinModStatus, saveAndBuildQuickJoinMod } from './quickJoinMod.ts';
 import { getDataRoot, getDotnetDir, getEngineDir, getServerDir, getSteamCmdDir } from './paths.ts';
 import { getSceneTiles, getTileInfoAt, parseTerrariaWorld, renderWorldRegionPng } from './worldParser.ts';
 import { getLanNetworkInfo, readDesktopConfig, writeDesktopConfig } from './network.ts';
@@ -1068,6 +1069,37 @@ export function createDesktopRoutes() {
       return res.json({ ok: true, pid: r.pid, status: playitManager.getStatus() });
     }
     return res.status(400).json({ error: 'Invalid playit action.' });
+  });
+
+  router.get('/servers/:id/quick-join-mod', (req, res) => {
+    const server = appStore.getServer(req.params.id);
+    if (!server) return res.status(404).json({ error: 'Server not found.' });
+    res.json(getQuickJoinModStatus(server));
+  });
+
+  router.put('/servers/:id/quick-join-mod', async (req, res) => {
+    const server = appStore.getServer(req.params.id);
+    if (!server) return res.status(404).json({ error: 'Server not found.' });
+    const body = req.body || {};
+    const patch: Record<string, unknown> = {};
+    if (typeof body.enabled === 'boolean') patch.enabled = body.enabled;
+    if (typeof body.label === 'string') patch.label = body.label;
+    if (typeof body.host === 'string') patch.host = body.host;
+    if (body.port !== undefined) patch.port = Number(body.port);
+    if (typeof body.password === 'string') patch.password = body.password;
+    if (typeof body.includePassword === 'boolean') patch.includePassword = body.includePassword;
+    if (typeof body.showAddress === 'boolean') patch.showAddress = body.showAddress;
+    const result = await saveAndBuildQuickJoinMod(server, patch, { forceRebuild: Boolean(body.forceRebuild) });
+    if (!result.ok) return res.status(400).json(result);
+    res.json(result);
+  });
+
+  router.post('/servers/:id/quick-join-mod/build', async (req, res) => {
+    const server = appStore.getServer(req.params.id);
+    if (!server) return res.status(404).json({ error: 'Server not found.' });
+    const result = await saveAndBuildQuickJoinMod(server, req.body || {}, { forceRebuild: true });
+    if (!result.ok) return res.status(400).json(result);
+    res.json(result);
   });
 
   return router;
