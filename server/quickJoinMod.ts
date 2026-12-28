@@ -28,6 +28,7 @@ export interface QuickJoinModConfig {
   includePassword: boolean;
   showAddress: boolean;
   autoSelectFirstPlayer: boolean;
+  showChangeCharacterButton: boolean;
   buttonPosition: QuickJoinButtonPosition;
   fontStyle: QuickJoinFontStyle;
   logoText: string;
@@ -281,6 +282,7 @@ function defaultConfig(server: ServerInstance): QuickJoinModConfig {
     includePassword: false,
     showAddress: true,
     autoSelectFirstPlayer: false,
+    showChangeCharacterButton: true,
     buttonPosition: 'bottom-center',
     fontStyle: 'default',
     logoText: '',
@@ -314,6 +316,7 @@ function configHash(serverId: string, cfg: QuickJoinModConfig): string {
     password: cfg.includePassword ? cfg.password : '',
     showAddress: cfg.showAddress,
     autoSelectFirstPlayer: cfg.autoSelectFirstPlayer,
+    showChangeCharacterButton: cfg.showChangeCharacterButton,
     buttonPosition: cfg.buttonPosition,
     fontStyle: cfg.fontStyle,
     logoText: cfg.logoText,
@@ -362,6 +365,7 @@ export function readQuickJoinConfig(server: ServerInstance): QuickJoinModConfig 
         logoText: String(raw.logoText || '').replace(/[^\x20-\x7E]/g, '').trim().slice(0, 32),
         menuTint: normalizeHexColor(raw.menuTint),
         autoSelectFirstPlayer: Boolean(raw.autoSelectFirstPlayer),
+        showChangeCharacterButton: raw.showChangeCharacterButton !== false,
         hasLogoImage: fs.existsSync(getQuickJoinAssetPath(server.id, 'logo')),
         hasMenuBgImage: fs.existsSync(getQuickJoinAssetPath(server.id, 'menu-bg')),
         version: /^\d+\.\d+\.\d+$/.test(String(raw.version || '')) ? String(raw.version) : '1.0.0',
@@ -514,6 +518,7 @@ namespace ${MOD_INTERNAL_NAME}
         private const string FontStyle = ${csStringLiteral(cfg.fontStyle)};
         private const bool ShowAddress = ${cfg.showAddress ? 'true' : 'false'};
         private const bool AutoSelectFirst = ${cfg.autoSelectFirstPlayer ? 'true' : 'false'};
+        private const bool ShowChangeCharacter = ${cfg.showChangeCharacterButton ? 'true' : 'false'};
         private const bool HasLogoImg = ${hasLogoFile ? 'true' : 'false'};
         private const bool HasMenuBgImg = ${hasBgFile ? 'true' : 'false'};
         private const bool HasMenuTint = ${hasTint ? 'true' : 'false'};
@@ -537,8 +542,12 @@ namespace ${MOD_INTERNAL_NAME}
 
         private bool _pendingJoin;
         private bool _sawCharSelect;
+        private bool _skipAutoSelectOnce;
+        private bool _waitingForCharSwitch;
         private bool _wasHovered;
+        private bool _wasChangeCharHovered;
         private bool _prevMouseLeft;
+        private bool _prevOptsMouseLeft;
         private float _hoverScale = 1f;
         private bool _initAttempted;
         private bool _initOk;
@@ -695,88 +704,95 @@ namespace ${MOD_INTERNAL_NAME}
             }
 
             // Replace vanilla/tModLoader logo cleanly on ALL menu screens (Main Menu, Connecting/Receiving tile data, etc.)
-            if (_hasAnyCustomLogo)
+            if (_hasAnyCustomLogo || ShowChangeCharacter)
             {
                 try
                 {
-                    Type menuLoaderType = typeof(ModLoader).Assembly.GetType("Terraria.ModLoader.MenuLoader");
-                    MethodInfo updateLogo = menuLoaderType?.GetMethod(
-                        "UpdateAndDrawModMenu",
-                        BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-                    if (updateLogo != null)
+                    if (_hasAnyCustomLogo)
                     {
-                        ParameterInfo[] lps = updateLogo.GetParameters();
-                        if (lps.Length == 5 && lps[3].ParameterType == typeof(float) && lps[4].ParameterType == typeof(float))
+                        Type menuLoaderType = typeof(ModLoader).Assembly.GetType("Terraria.ModLoader.MenuLoader");
+                        MethodInfo updateLogo = menuLoaderType?.GetMethod(
+                            "UpdateAndDrawModMenu",
+                            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                        if (updateLogo != null)
                         {
-                            Type t1 = lps[0].ParameterType;
-                            Type t2 = lps[1].ParameterType;
-                            Type t3 = lps[2].ParameterType;
-                            Type origT = typeof(Action<,,,,>).MakeGenericType(t1, t2, t3, typeof(float), typeof(float));
-                            Type hookT = typeof(Action<,,,,,>).MakeGenericType(origT, t1, t2, t3, typeof(float), typeof(float));
-                            MethodInfo genericLogoHook = typeof(QuickJoinSystem)
-                                .GetMethod(nameof(OnUpdateAndDrawModMenuTyped), BindingFlags.Static | BindingFlags.NonPublic)
-                                .MakeGenericMethod(t1, t2, t3);
-                            Delegate logoHook = Delegate.CreateDelegate(hookT, null, genericLogoHook);
-                            MonoModHooks.Add(updateLogo, logoHook);
-                            _logoHookAttached = true;
+                            ParameterInfo[] lps = updateLogo.GetParameters();
+                            if (lps.Length == 5 && lps[3].ParameterType == typeof(float) && lps[4].ParameterType == typeof(float))
+                            {
+                                Type t1 = lps[0].ParameterType;
+                                Type t2 = lps[1].ParameterType;
+                                Type t3 = lps[2].ParameterType;
+                                Type origT = typeof(Action<,,,,>).MakeGenericType(t1, t2, t3, typeof(float), typeof(float));
+                                Type hookT = typeof(Action<,,,,,>).MakeGenericType(origT, t1, t2, t3, typeof(float), typeof(float));
+                                MethodInfo genericLogoHook = typeof(QuickJoinSystem)
+                                    .GetMethod(nameof(OnUpdateAndDrawModMenuTyped), BindingFlags.Static | BindingFlags.NonPublic)
+                                    .MakeGenericMethod(t1, t2, t3);
+                                Delegate logoHook = Delegate.CreateDelegate(hookT, null, genericLogoHook);
+                                MonoModHooks.Add(updateLogo, logoHook);
+                                _logoHookAttached = true;
+                            }
                         }
                     }
                 }
                 catch { }
 
-                // Expand the vanilla Settings Menu outer blue panel seamlessly & suppress duplicate title
+                // Expand the vanilla Settings Menu outer blue panel seamlessly & suppress duplicate title / add Change Character button
                 try
                 {
-                    Type ingameOptsType = typeof(Main).Assembly.GetType("Terraria.IngameOptions");
-                    MethodInfo drawOpts = ingameOptsType?.GetMethod(
-                        "Draw",
-                        BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-                    if (drawOpts != null)
+                    if (_hasAnyCustomLogo || ShowChangeCharacter)
                     {
-                        ParameterInfo[] ops = drawOpts.GetParameters();
-                        if (ops.Length == 2 && ops[0].ParameterType == typeof(Main))
+                        Type ingameOptsType = typeof(Main).Assembly.GetType("Terraria.IngameOptions");
+                        MethodInfo drawOpts = ingameOptsType?.GetMethod(
+                            "Draw",
+                            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                        if (drawOpts != null)
                         {
-                            Type sbT = ops[1].ParameterType;
-                            Type origT = typeof(Action<,>).MakeGenericType(typeof(Main), sbT);
-                            Type hookT = typeof(Action<,,>).MakeGenericType(origT, typeof(Main), sbT);
-                            MethodInfo genericOptsHook = typeof(QuickJoinSystem)
-                                .GetMethod(nameof(OnIngameOptionsDrawTyped), BindingFlags.Static | BindingFlags.NonPublic)
-                                .MakeGenericMethod(sbT);
-                            Delegate optsHook = Delegate.CreateDelegate(hookT, null, genericOptsHook);
-                            MonoModHooks.Add(drawOpts, optsHook);
-                        }
-                    }
-
-                    // Hook Utils.DrawInvBG(SpriteBatch, float, float, float, float, Color) to expand the outer box upward behind our logo
-                    Type utilsType = typeof(Main).Assembly.GetType("Terraria.Utils");
-                    if (utilsType != null)
-                    {
-                        foreach (MethodInfo um in utilsType.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic))
-                        {
-                            if (um.Name != "DrawInvBG") continue;
-                            ParameterInfo[] ups = um.GetParameters();
-                            if (ups.Length == 6
-                                && ups[1].ParameterType == typeof(float)
-                                && ups[2].ParameterType == typeof(float)
-                                && ups[3].ParameterType == typeof(float)
-                                && ups[4].ParameterType == typeof(float))
+                            ParameterInfo[] ops = drawOpts.GetParameters();
+                            if (ops.Length == 2 && ops[0].ParameterType == typeof(Main))
                             {
-                                Type sbT = ups[0].ParameterType;
-                                Type colorT = ups[5].ParameterType;
-                                Type origT = typeof(Action<,,,,,>).MakeGenericType(sbT, typeof(float), typeof(float), typeof(float), typeof(float), colorT);
-                                Type hookT = typeof(Action<,,,,,,>).MakeGenericType(origT, sbT, typeof(float), typeof(float), typeof(float), typeof(float), colorT);
-                                MethodInfo genericBgHook = typeof(QuickJoinSystem)
-                                    .GetMethod(nameof(OnDrawInvBGFloatTyped), BindingFlags.Static | BindingFlags.NonPublic)
-                                    .MakeGenericMethod(sbT, colorT);
-                                Delegate invHook = Delegate.CreateDelegate(hookT, null, genericBgHook);
-                                MonoModHooks.Add(um, invHook);
-                                break;
+                                Type sbT = ops[1].ParameterType;
+                                Type origT = typeof(Action<,>).MakeGenericType(typeof(Main), sbT);
+                                Type hookT = typeof(Action<,,>).MakeGenericType(origT, typeof(Main), sbT);
+                                MethodInfo genericOptsHook = typeof(QuickJoinSystem)
+                                    .GetMethod(nameof(OnIngameOptionsDrawTyped), BindingFlags.Static | BindingFlags.NonPublic)
+                                    .MakeGenericMethod(sbT);
+                                Delegate optsHook = Delegate.CreateDelegate(hookT, null, genericOptsHook);
+                                MonoModHooks.Add(drawOpts, optsHook);
                             }
                         }
-                    }
 
-                    _settingsMenuLoc = Language.GetText("GameUI.SettingsMenu");
-                    _locValueField = typeof(LocalizedText).GetField("_value", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+                        if (_hasAnyCustomLogo)
+                        {
+                            Type utilsType = typeof(Main).Assembly.GetType("Terraria.Utils");
+                            if (utilsType != null)
+                            {
+                                foreach (MethodInfo um in utilsType.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic))
+                                {
+                                    if (um.Name != "DrawInvBG") continue;
+                                    ParameterInfo[] ups = um.GetParameters();
+                                    if (ups.Length == 6
+                                        && ups[1].ParameterType == typeof(float)
+                                        && ups[2].ParameterType == typeof(float)
+                                        && ups[3].ParameterType == typeof(float)
+                                        && ups[4].ParameterType == typeof(float))
+                                    {
+                                        Type sbT = ups[0].ParameterType;
+                                        Type colorT = ups[5].ParameterType;
+                                        Type origT = typeof(Action<,,,,,>).MakeGenericType(sbT, typeof(float), typeof(float), typeof(float), typeof(float), colorT);
+                                        Type hookT = typeof(Action<,,,,,,>).MakeGenericType(origT, sbT, typeof(float), typeof(float), typeof(float), typeof(float), colorT);
+                                        MethodInfo genericBgHook = typeof(QuickJoinSystem)
+                                            .GetMethod(nameof(OnDrawInvBGFloatTyped), BindingFlags.Static | BindingFlags.NonPublic)
+                                            .MakeGenericMethod(sbT, colorT);
+                                        Delegate invHook = Delegate.CreateDelegate(hookT, null, genericBgHook);
+                                        MonoModHooks.Add(um, invHook);
+                                        break;
+                                    }
+                                }
+                            }
+                            _settingsMenuLoc = Language.GetText("GameUI.SettingsMenu");
+                            _locValueField = typeof(LocalizedText).GetField("_value", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+                        }
+                    }
                 }
                 catch { }
             }
@@ -822,29 +838,36 @@ namespace ${MOD_INTERNAL_NAME}
         private static void OnIngameOptionsDrawTyped<TSb>(Action<Main, TSb> orig, Main mainInstance, TSb spriteBatch)
         {
             QuickJoinSystem inst = _instance;
-            if (inst == null || !inst._hasAnyCustomLogo || !Main.ingameOptionsWindow || Main.gameMenu)
+            if (inst == null || (!inst._hasAnyCustomLogo && !ShowChangeCharacter) || !Main.ingameOptionsWindow || Main.gameMenu)
             {
                 orig(mainInstance, spriteBatch);
                 return;
             }
 
-            // Compute exact vanilla IngameOptions V_11.Y = screenHeight/2 - 240, outer top = V_11.Y - 20
             float innerTop = Main.screenHeight * 0.5f - 240f;
             float outerTop = innerTop - 20f;
-            float targetHeaderH = inst.ComputeSettingsHeaderHeight();
-            float extra = Math.Max(0f, targetHeaderH - 36f);
             inst._optsInnerTop = innerTop;
-            inst._optsExtraH = extra;
-            inst._optsOuterTop = Math.Max(6f, outerTop - extra);
-            inst._expandedOuterBg = false;
-            inst._inIngameOptsDraw = true;
+            if (inst._hasAnyCustomLogo)
+            {
+                float targetHeaderH = inst.ComputeSettingsHeaderHeight();
+                float extra = Math.Max(0f, targetHeaderH - 36f);
+                inst._optsExtraH = extra;
+                inst._optsOuterTop = Math.Max(6f, outerTop - extra);
+                inst._expandedOuterBg = false;
+                inst._inIngameOptsDraw = true;
+            }
+            else
+            {
+                inst._optsOuterTop = outerTop;
+                inst._inIngameOptsDraw = false;
+            }
 
-            // Suppress vanilla "Settings Menu" text cleanly so it never draws twice!
+            // Suppress vanilla "Settings Menu" text cleanly when custom logo owns header
             string savedTitle = null;
             bool suppressedTitle = false;
             try
             {
-                if (inst._settingsMenuLoc != null && inst._locValueField != null)
+                if (inst._hasAnyCustomLogo && inst._settingsMenuLoc != null && inst._locValueField != null)
                 {
                     savedTitle = inst._locValueField.GetValue(inst._settingsMenuLoc) as string;
                     inst._locValueField.SetValue(inst._settingsMenuLoc, "");
@@ -1248,7 +1271,25 @@ namespace ${MOD_INTERNAL_NAME}
                     return;
                 }
 
-                if (_pendingJoin)
+                // Auto-select existing character on Multiplayer login when enabled (never intercepts Singleplayer or Change Character)
+                if (AutoSelectFirst && Main.menuMultiplayer && Main.menuMode == 1 && _leakPhase == 0)
+                {
+                    if (_skipAutoSelectOnce)
+                    {
+                        // User intentionally clicked Change Character — let them pick a new main!
+                    }
+                    else if (TryAutoSelectFirstPlayer())
+                    {
+                        _pendingJoin = false;
+                        _sawCharSelect = false;
+                        _waitingForCharSwitch = false;
+                        StartAutoConnect();
+                        _prevMouseLeft = Main.mouseLeft;
+                        return;
+                    }
+                }
+
+                if (_pendingJoin || _waitingForCharSwitch)
                 {
                     if (Main.menuMode == 1)
                     {
@@ -1263,11 +1304,15 @@ namespace ${MOD_INTERNAL_NAME}
                     {
                         _pendingJoin = false;
                         _sawCharSelect = false;
+                        _waitingForCharSwitch = false;
+                        _skipAutoSelectOnce = false;
                     }
                     else if (Main.menuMode == 12 || Main.menuMode == 13 || Main.menuMode == 14 || Main.menuMode == 882)
                     {
                         _pendingJoin = false;
                         _sawCharSelect = false;
+                        _waitingForCharSwitch = false;
+                        _skipAutoSelectOnce = false;
                         _leakPhase = 0;
                         StartAutoConnect();
                         _prevMouseLeft = Main.mouseLeft;
@@ -1386,9 +1431,70 @@ namespace ${MOD_INTERNAL_NAME}
                 _pixelTex ??= GetAssetValue(ReadStaticMember(FindStaticMember(typeof(TextureAssets), "MagicPixel")));
                 _titleFont ??= GetAssetValue(ReadStaticMember(FindStaticMember(typeof(FontAssets), "DeathText")));
                 _subFont ??= GetAssetValue(ReadStaticMember(FindStaticMember(typeof(FontAssets), "MouseText")));
-                DrawCustomLogoOverlay(sb, true);
+                if (_hasAnyCustomLogo)
+                    DrawCustomLogoOverlay(sb, true);
+                if (ShowChangeCharacter && Main.netMode == 1)
+                    DrawChangeCharacterButton(sb);
+                _prevOptsMouseLeft = Main.mouseLeft;
             }
             catch { }
+        }
+
+        private void DrawChangeCharacterButton(object sb)
+        {
+            if (sb == null || _pixelTex == null || _subFont == null) return;
+            string label = "Change Character";
+            Measure(_subFont, label, out float tw, out float th);
+            int bw = Math.Max(148, (int)(tw * 0.85f) + 28);
+            int bh = 32;
+            // Anchor cleanly inside the top-right corner of the outer Settings panel (zero overlap with Settings rows!)
+            float outerRight = Main.screenWidth * 0.5f + 355f;
+            int bx = Math.Min(Main.screenWidth - bw - 14, (int)(outerRight - bw - 14));
+            int by = (int)(_optsOuterTop + 12f);
+
+            bool hovered = Main.mouseX >= bx && Main.mouseX <= bx + bw && Main.mouseY >= by && Main.mouseY <= by + bh;
+            if (hovered && !_wasChangeCharHovered)
+                PlayMenuSound(SoundID.MenuTick);
+            _wasChangeCharHovered = hovered;
+
+            if (hovered && Main.player != null && Main.myPlayer >= 0 && Main.myPlayer < Main.player.Length && Main.player[Main.myPlayer] != null)
+                Main.player[Main.myPlayer].mouseInterface = true;
+
+            object border = hovered ? _goldColor : _emeraldColor;
+            object fill = _colorCtor.Invoke(new object[] { hovered ? 26 : 16, hovered ? 52 : 34, hovered ? 64 : 52, hovered ? 245 : 220 });
+            FillRect(sb, bx - 2, by - 2, bw + 4, bh + 4, border);
+            FillRect(sb, bx, by, bw, bh, fill);
+            float tx = bx + (bw - tw * 0.85f) * 0.5f;
+            float ty = by + (bh - th * 0.85f) * 0.5f + 3f;
+            DrawText(sb, _subFont, label, tx, ty, hovered ? _goldColor : _whiteColor, 0.85f);
+
+            bool justClicked = Main.mouseLeft && !_prevOptsMouseLeft && Main.hasFocus;
+            if (hovered && justClicked)
+            {
+                PlayMenuSound(SoundID.MenuOpen);
+                Main.ingameOptionsWindow = false;
+                _skipAutoSelectOnce = true;
+                _waitingForCharSwitch = true;
+                _sawCharSelect = false;
+                try
+                {
+                    MethodInfo preQuit = typeof(ModLoader).Assembly
+                        .GetType("Terraria.ModLoader.SystemLoader")
+                        ?.GetMethod("PreSaveAndQuit", BindingFlags.Static | BindingFlags.Public);
+                    preQuit?.Invoke(null, null);
+                }
+                catch { }
+                try
+                {
+                    WorldGen.SaveAndQuit(() =>
+                    {
+                        Main.menuMultiplayer = true;
+                        try { _loadPlayers?.Invoke(null, null); } catch { }
+                        Main.menuMode = 1;
+                    });
+                }
+                catch { }
+            }
         }
 
         private void DrawCustomLogoOverlay(object sb, bool inGameSettings)
@@ -1469,6 +1575,29 @@ namespace ${MOD_INTERNAL_NAME}
             }
         }
 
+        private static string LastPlayerFilePath => Path.Combine(Main.SavePath ?? "", "tshocker-last-player.txt");
+
+        private static void SaveLastPlayerName(string name)
+        {
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(Main.SavePath))
+                    File.WriteAllText(LastPlayerFilePath, name.Trim());
+            }
+            catch { }
+        }
+
+        private static string LoadLastPlayerName()
+        {
+            try
+            {
+                if (File.Exists(LastPlayerFilePath))
+                    return (File.ReadAllText(LastPlayerFilePath) ?? "").Trim();
+            }
+            catch { }
+            return "";
+        }
+
         private bool TryAutoSelectFirstPlayer()
         {
             try
@@ -1478,23 +1607,52 @@ namespace ${MOD_INTERNAL_NAME}
                 IList list = listObj as IList;
                 if (list == null || list.Count == 0)
                     return false;
-                object first = list[0];
-                if (first == null)
+
+                // Prefer the player's last-chosen main character if they switched via Change Character!
+                string preferred = LoadLastPlayerName();
+                object chosen = null;
+                if (!string.IsNullOrEmpty(preferred))
+                {
+                    foreach (object item in list)
+                    {
+                        if (item == null) continue;
+                        object pObj = item.GetType().GetProperty("Player", BindingFlags.Instance | BindingFlags.Public)?.GetValue(item);
+                        string pName = pObj?.GetType().GetField("name", BindingFlags.Instance | BindingFlags.Public)?.GetValue(pObj) as string;
+                        if (string.Equals(pName, preferred, StringComparison.OrdinalIgnoreCase))
+                        {
+                            chosen = item;
+                            break;
+                        }
+                    }
+                }
+                chosen ??= list[0];
+                if (chosen == null)
                     return false;
                 if (_selectPlayer != null)
                 {
-                    _selectPlayer.Invoke(null, new object[] { first });
+                    _selectPlayer.Invoke(null, new object[] { chosen });
                     return true;
                 }
-                MethodInfo setActive = first.GetType().GetMethod("SetAsActive", Type.EmptyTypes);
+                MethodInfo setActive = chosen.GetType().GetMethod("SetAsActive", Type.EmptyTypes);
                 if (setActive != null)
                 {
-                    setActive.Invoke(first, null);
+                    setActive.Invoke(chosen, null);
                     return true;
                 }
             }
             catch { }
             return false;
+        }
+
+        public class RememberMainPlayer : ModPlayer
+        {
+            public override void OnEnterWorld()
+            {
+                if (Main.netMode == 1 && Player != null && Player.whoAmI == Main.myPlayer)
+                {
+                    QuickJoinSystem.SaveLastPlayerName(Player.name);
+                }
+            }
         }
 
         private static void StartAutoConnect()
@@ -2008,6 +2166,7 @@ export async function saveAndBuildQuickJoinMod(
     includePassword: patch.includePassword !== undefined ? Boolean(patch.includePassword) : current.includePassword,
     showAddress: patch.showAddress !== undefined ? Boolean(patch.showAddress) : current.showAddress,
     autoSelectFirstPlayer: patch.autoSelectFirstPlayer !== undefined ? Boolean(patch.autoSelectFirstPlayer) : current.autoSelectFirstPlayer,
+    showChangeCharacterButton: patch.showChangeCharacterButton !== undefined ? Boolean(patch.showChangeCharacterButton) : current.showChangeCharacterButton,
     buttonPosition: nextPos,
     fontStyle: nextFont,
     menuTint: patch.menuTint !== undefined ? normalizeHexColor(patch.menuTint) : current.menuTint,

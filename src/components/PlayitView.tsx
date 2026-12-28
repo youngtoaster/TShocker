@@ -349,6 +349,7 @@ export default function PlayitView({
   const [qjmPort, setQjmPort] = useState(String(server.port || 7777));
   const [qjmShowAddr, setQjmShowAddr] = useState(true);
   const [qjmAutoSelect, setQjmAutoSelect] = useState(false);
+  const [qjmShowChangeChar, setQjmShowChangeChar] = useState(true);
   const [qjmPos, setQjmPos] = useState<QuickJoinButtonPosition>('bottom-center');
   const [qjmFont, setQjmFont] = useState<QuickJoinFontStyle>('default');
   const [qjmLogoText, setQjmLogoText] = useState('');
@@ -378,6 +379,7 @@ export default function PlayitView({
           setQjmPort(String(res.config.port || server.port || 7777));
           setQjmShowAddr(res.config.showAddress !== false);
           setQjmAutoSelect(Boolean(res.config.autoSelectFirstPlayer));
+          setQjmShowChangeChar(res.config.showChangeCharacterButton !== false);
           setQjmPos(res.config.buttonPosition || 'bottom-center');
           setQjmFont(res.config.fontStyle || 'default');
           setQjmLogoText(res.config.logoText || '');
@@ -506,6 +508,7 @@ export default function PlayitView({
             port: Number(qjmPort) || server.port || 7777,
             showAddress: qjmShowAddr,
             autoSelectFirstPlayer: qjmAutoSelect,
+            showChangeCharacterButton: qjmShowChangeChar,
             buttonPosition: qjmPos,
             fontStyle: qjmFont,
             logoText: qjmLogoText.trim(),
@@ -1284,7 +1287,16 @@ export default function PlayitView({
                     onChange={(e) => setQjmAutoSelect(e.target.checked)}
                     className="rounded"
                   />
-                  Auto-select first character (skip Player Select / SSC)
+                  Auto-select existing character on login
+                </label>
+                <label className="inline-flex items-center gap-2 cursor-pointer text-sky-700 dark:text-sky-300 font-medium">
+                  <input
+                    type="checkbox"
+                    checked={qjmShowChangeChar}
+                    onChange={(e) => setQjmShowChangeChar(e.target.checked)}
+                    className="rounded"
+                  />
+                  Show &quot;Change Character&quot; button in Settings Menu
                 </label>
               </div>
 

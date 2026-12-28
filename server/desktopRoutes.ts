@@ -1256,6 +1256,7 @@ export function createDesktopRoutes() {
     if (typeof body.includePassword === 'boolean') patch.includePassword = body.includePassword;
     if (typeof body.showAddress === 'boolean') patch.showAddress = body.showAddress;
     if (typeof body.autoSelectFirstPlayer === 'boolean') patch.autoSelectFirstPlayer = body.autoSelectFirstPlayer;
+    if (typeof body.showChangeCharacterButton === 'boolean') patch.showChangeCharacterButton = body.showChangeCharacterButton;
     if (typeof body.buttonPosition === 'string') patch.buttonPosition = body.buttonPosition;
     if (typeof body.fontStyle === 'string') patch.fontStyle = body.fontStyle;
     if (typeof body.menuTint === 'string') patch.menuTint = body.menuTint;

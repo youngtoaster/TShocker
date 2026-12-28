@@ -324,6 +324,7 @@ export interface QuickJoinModConfig {
   includePassword: boolean;
   showAddress: boolean;
   autoSelectFirstPlayer: boolean;
+  showChangeCharacterButton?: boolean;
   buttonPosition: QuickJoinButtonPosition;
   fontStyle: QuickJoinFontStyle;
   logoText: string;

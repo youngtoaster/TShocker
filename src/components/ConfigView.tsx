@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Save, Download, Upload, X, ExternalLink } from 'lucide-react';
-import type { ServerDetail } from '../types';
+import type { QuickJoinModStatus, ServerDetail } from '../types';
 import { apiFetch, downloadTextFile, openExternalUrl, parseTerrariaColoredLine } from '../lib/api';
 
 interface ConfigViewProps {
@@ -88,6 +88,43 @@ export default function ConfigView({ server, onRefresh, onNotify }: ConfigViewPr
   const [saving, setSaving] = useState(false);
   const [isDirty, setIsDirty] = useState(false);
   const prevServerIdRef = useRef(server.id);
+  const [qjmStatus, setQjmStatus] = useState<QuickJoinModStatus | null>(null);
+  const [qjmBusy, setQjmBusy] = useState(false);
+
+  useEffect(() => {
+    if (subTab !== 'ssc' || server.engine !== 'tmodloader') return;
+    let active = true;
+    apiFetch<QuickJoinModStatus>(`/api/servers/${server.id}/quick-join-mod`)
+      .then((res) => { if (active) setQjmStatus(res); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [subTab, server.id, server.engine]);
+
+  const updateClientLoginOption = async (patch: { autoSelectFirstPlayer?: boolean; showChangeCharacterButton?: boolean }) => {
+    setQjmBusy(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; status: QuickJoinModStatus }>(
+        `/api/servers/${server.id}/quick-join-mod`,
+        {
+          method: 'PUT',
+          body: JSON.stringify({
+            ...patch,
+            forceRebuild: Boolean(qjmStatus?.config.enabled),
+          }),
+        }
+      );
+      setQjmStatus(res.status);
+      onNotify(
+        res.status.config.enabled
+          ? `Updated & rebuilt QuickJoinServer v${res.status.config.version}.${res.status.serverRunning ? ' Restart server to push to players.' : ''}`
+          : 'Saved character option. Enable Quick-Join mod under Internet (playit) to push it to clients.'
+      );
+    } catch (err: any) {
+      onNotify(err.message, 'error');
+    } finally {
+      setQjmBusy(false);
+    }
+  };
 
   // Import modal
   const [showImport, setShowImport] = useState(false);
@@ -452,6 +489,69 @@ export default function ConfigView({ server, onRefresh, onNotify }: ConfigViewPr
               />
             </label>
           </div>
+
+          {/* Client Login & In-Game Character Switching (tModLoader) */}
+          {server.engine === 'tmodloader' && (
+            <div className="pt-4 border-t border-[#d6d0c4] dark:border-white/10 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-semibold text-[#151b17] dark:text-[#e8edf3]">
+                    Client login &amp; character switching (QuickJoinServer)
+                  </h3>
+                  <p className="text-[11px] text-[#586058] dark:text-[#8b98a9]">
+                    Automatically skips Player Select for returning players who already created a character, and optionally adds a <strong>Change Character</strong> button inside the in-game Settings Menu so players can switch mains anytime.
+                  </p>
+                </div>
+                {qjmStatus?.tmodExists && (
+                  <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                    v{qjmStatus.config.version}
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <label className="flex items-start justify-between gap-3 px-3.5 py-3 rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec]/60 dark:bg-[#0d1117]/60 cursor-pointer">
+                  <span className="space-y-0.5">
+                    <span className="block text-xs font-medium text-[#151b17] dark:text-[#e8edf3]">
+                      Auto-select character on login
+                    </span>
+                    <span className="block text-[11px] text-[#586058] dark:text-[#8b98a9]">
+                      If the player already made a character, pick their last-used main automatically on multiplayer login. New players still see character creation.
+                    </span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    disabled={qjmBusy || !qjmStatus}
+                    checked={Boolean(qjmStatus?.config.autoSelectFirstPlayer)}
+                    onChange={(e) => void updateClientLoginOption({ autoSelectFirstPlayer: e.target.checked })}
+                    className="accent-emerald-600 w-4 h-4 mt-0.5 shrink-0"
+                  />
+                </label>
+
+                <label className="flex items-start justify-between gap-3 px-3.5 py-3 rounded-lg border border-[#d6d0c4] dark:border-white/10 bg-[#f3f1ec]/60 dark:bg-[#0d1117]/60 cursor-pointer">
+                  <span className="space-y-0.5">
+                    <span className="block text-xs font-medium text-[#151b17] dark:text-[#e8edf3]">
+                      Show &quot;Change Character&quot; in Settings Menu
+                    </span>
+                    <span className="block text-[11px] text-[#586058] dark:text-[#8b98a9]">
+                      Adds a clean <strong>Change Character</strong> button in the in-game Settings Menu so players can save, switch their main character, and rejoin smoothly.
+                    </span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    disabled={qjmBusy || !qjmStatus}
+                    checked={qjmStatus ? qjmStatus.config.showChangeCharacterButton !== false : true}
+                    onChange={(e) => void updateClientLoginOption({ showChangeCharacterButton: e.target.checked })}
+                    className="accent-emerald-600 w-4 h-4 mt-0.5 shrink-0"
+                  />
+                </label>
+              </div>
+              {qjmStatus && !qjmStatus.config.enabled && (
+                <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                  Tip: enable and build <strong>QuickJoinServer</strong> under <strong>Internet (playit)</strong> so players receive these login options when joining.
+                </p>
+              )}
+            </div>
+          )}
         </section>
       )}
 
