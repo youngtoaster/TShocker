@@ -253,16 +253,16 @@ export default function PlayitView({
       if (isGif) {
         payload = await decodeAnimatedGifToSpriteSheet(
           file,
-          kind === 'logo' ? 384 : 640,
-          kind === 'logo' ? 160 : 360,
+          kind === 'logo' ? 640 : 640,
+          kind === 'logo' ? 260 : 360,
           kind === 'logo' ? 32 : 22
         );
       } else {
         payload = {
           dataUrl: await resizeImageToPngDataUrl(
             file,
-            kind === 'logo' ? 640 : 1280,
-            kind === 'logo' ? 240 : 720
+            kind === 'logo' ? 900 : 1280,
+            kind === 'logo' ? 360 : 720
           ),
         };
       }
@@ -1285,15 +1285,15 @@ export default function PlayitView({
                 )}
 
                 {/* Mock Logo Area */}
-                <div className="absolute top-[11%] left-1/2 -translate-x-1/2 text-center pointer-events-none max-w-[60%]">
+                <div className="absolute top-[5%] left-1/2 -translate-x-1/2 text-center pointer-events-none max-w-[75%]">
                   {qjmLogoUrl ? (
                     <img
                       src={qjmLogoUrl}
                       alt="Logo preview"
-                      className="max-h-10 mx-auto object-contain rounded border border-purple-400/50 bg-[#060a12]/80 px-2 py-0.5"
+                      className="max-h-16 mx-auto object-contain"
                     />
                   ) : qjmLogoText.trim() ? (
-                    <div className="px-2.5 py-0.5 bg-[#060a12]/85 border-b-2 border-emerald-400 text-[11px] font-display font-bold text-amber-200 whitespace-nowrap">
+                    <div className="text-sm font-display font-bold text-amber-200 whitespace-nowrap drop-shadow">
                       {qjmLogoText.trim()}
                     </div>
                   ) : (

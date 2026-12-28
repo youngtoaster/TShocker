@@ -557,6 +557,9 @@ namespace ${MOD_INTERNAL_NAME}
             return null;
         }
 
+        private bool _logoHookAttached;
+        private bool _hasAnyCustomLogo => HasLogoImg || !string.IsNullOrEmpty(LogoText);
+
         public override void Load()
         {
             if (Main.dedServ)
@@ -595,11 +598,90 @@ namespace ${MOD_INTERNAL_NAME}
                     MonoModHooks.Add(drawBg, bgHook);
                 }
             }
+
+            // Replace vanilla/tModLoader logo cleanly on ALL menu screens (Main Menu, Connecting/Receiving tile data, etc.)
+            if (_hasAnyCustomLogo)
+            {
+                try
+                {
+                    Type menuLoaderType = typeof(ModLoader).Assembly.GetType("Terraria.ModLoader.MenuLoader");
+                    MethodInfo updateLogo = menuLoaderType?.GetMethod(
+                        "UpdateAndDrawModMenu",
+                        BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                    if (updateLogo != null)
+                    {
+                        ParameterInfo[] lps = updateLogo.GetParameters();
+                        if (lps.Length == 5 && lps[3].ParameterType == typeof(float) && lps[4].ParameterType == typeof(float))
+                        {
+                            Type t1 = lps[0].ParameterType;
+                            Type t2 = lps[1].ParameterType;
+                            Type t3 = lps[2].ParameterType;
+                            Type origT = typeof(Action<,,,,>).MakeGenericType(t1, t2, t3, typeof(float), typeof(float));
+                            Type hookT = typeof(Action<,,,,,>).MakeGenericType(origT, t1, t2, t3, typeof(float), typeof(float));
+                            MethodInfo genericLogoHook = typeof(QuickJoinSystem)
+                                .GetMethod(nameof(OnUpdateAndDrawModMenuTyped), BindingFlags.Static | BindingFlags.NonPublic)
+                                .MakeGenericMethod(t1, t2, t3);
+                            Delegate logoHook = Delegate.CreateDelegate(hookT, null, genericLogoHook);
+                            MonoModHooks.Add(updateLogo, logoHook);
+                            _logoHookAttached = true;
+                        }
+                    }
+                }
+                catch { }
+
+                // Draw custom logo right above the in-game Settings Menu panel
+                try
+                {
+                    Type ingameOptsType = typeof(Main).Assembly.GetType("Terraria.IngameOptions");
+                    MethodInfo drawOpts = ingameOptsType?.GetMethod(
+                        "Draw",
+                        BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                    if (drawOpts != null)
+                    {
+                        ParameterInfo[] ops = drawOpts.GetParameters();
+                        if (ops.Length == 2 && ops[0].ParameterType == typeof(Main))
+                        {
+                            Type sbT = ops[1].ParameterType;
+                            Type origT = typeof(Action<,>).MakeGenericType(typeof(Main), sbT);
+                            Type hookT = typeof(Action<,,>).MakeGenericType(origT, typeof(Main), sbT);
+                            MethodInfo genericOptsHook = typeof(QuickJoinSystem)
+                                .GetMethod(nameof(OnIngameOptionsDrawTyped), BindingFlags.Static | BindingFlags.NonPublic)
+                                .MakeGenericMethod(sbT);
+                            Delegate optsHook = Delegate.CreateDelegate(hookT, null, genericOptsHook);
+                            MonoModHooks.Add(drawOpts, optsHook);
+                        }
+                    }
+                }
+                catch { }
+            }
         }
 
         public override void Unload()
         {
             _instance = null;
+        }
+
+        private static void OnUpdateAndDrawModMenuTyped<T1, T2, T3>(
+            Action<T1, T2, T3, float, float> orig,
+            T1 spriteBatch, T2 gameTime, T3 color, float p4, float p5)
+        {
+            if (_instance != null && _instance._hasAnyCustomLogo)
+            {
+                // Pass 0f for float args (logoScale / logoRotation) so the old tModLoader logo is completely hidden!
+                orig(spriteBatch, gameTime, color, 0f, 0f);
+                _instance.HandleMenuLogoDraw(spriteBatch);
+                return;
+            }
+            orig(spriteBatch, gameTime, color, p4, p5);
+        }
+
+        private static void OnIngameOptionsDrawTyped<TSb>(Action<Main, TSb> orig, Main mainInstance, TSb spriteBatch)
+        {
+            orig(mainInstance, spriteBatch);
+            if (_instance != null && _instance._hasAnyCustomLogo && Main.ingameOptionsWindow && !Main.gameMenu)
+            {
+                _instance.HandleInGameSettingsLogoDraw(spriteBatch);
+            }
         }
 
         private static void OnDrawBGTyped(Action<Main> orig, Main self)
@@ -980,7 +1062,8 @@ namespace ${MOD_INTERNAL_NAME}
                     }
                     else if (Main.menuMode == 0)
                     {
-                        DrawCustomLogoOverlay(sb);
+                        if (!_logoHookAttached)
+                            DrawCustomLogoOverlay(sb, false);
                         DrawFlashyButton(sb);
                     }
 
@@ -999,38 +1082,84 @@ namespace ${MOD_INTERNAL_NAME}
             catch { }
         }
 
-        private void DrawCustomLogoOverlay(object sb)
+        private void HandleMenuLogoDraw(object sb)
         {
+            try
+            {
+                if (!Main.gameMenu || !EnsureGraphicsReady()) return;
+                EnsureCustomTextures();
+                _titleFont ??= GetAssetValue(ReadStaticMember(FindStaticMember(typeof(FontAssets), "DeathText")));
+                _subFont ??= GetAssetValue(ReadStaticMember(FindStaticMember(typeof(FontAssets), "MouseText")));
+                DrawCustomLogoOverlay(sb, false);
+            }
+            catch { }
+        }
+
+        private void HandleInGameSettingsLogoDraw(object sb)
+        {
+            try
+            {
+                if (!EnsureGraphicsReady()) return;
+                EnsureCustomTextures();
+                _titleFont ??= GetAssetValue(ReadStaticMember(FindStaticMember(typeof(FontAssets), "DeathText")));
+                _subFont ??= GetAssetValue(ReadStaticMember(FindStaticMember(typeof(FontAssets), "MouseText")));
+                DrawCustomLogoOverlay(sb, true);
+            }
+            catch { }
+        }
+
+        private void DrawCustomLogoOverlay(object sb, bool inGameSettings)
+        {
+            if (sb == null) return;
             if (_customLogoTex != null && _logoW > 0 && _logoH > 0)
             {
                 int srcW = LogoFrameCount > 1 && LogoFrameW > 0 ? LogoFrameW : _logoW;
                 int srcH = LogoFrameCount > 1 && LogoFrameH > 0 ? LogoFrameH : _logoH;
                 int f = AdvanceAnimFrame(ref _logoFrame, ref _logoTimerMs, ref _logoLastTime, LogoFrameCount, LogoDelaysMs);
-                float maxW = Math.Min(540f, Main.screenWidth * 0.56f);
-                float maxH = 160f;
+
+                float maxW = inGameSettings
+                    ? Math.Min(460f, Main.screenWidth * 0.42f)
+                    : Math.Min(760f, Main.screenWidth * 0.68f);
+                float maxH = inGameSettings
+                    ? 156f
+                    : Math.Min(255f, Main.screenHeight * 0.34f);
+
                 float scale = Math.Min(maxW / srcW, maxH / srcH);
-                int dw = (int)(srcW * scale);
-                int dh = (int)(srcH * scale);
+                int dw = Math.Max(1, (int)(srcW * scale));
+                int dh = Math.Max(1, (int)(srcH * scale));
                 int dx = (Main.screenWidth - dw) / 2;
-                int dy = 28;
-                // Soft backdrop so custom logo stands out cleanly over vanilla logo/sky
-                FillRect(sb, dx - 18, dy - 10, dw + 36, dh + 20, _colorCtor.Invoke(new object[] { 6, 10, 18, 210 }));
-                FillRect(sb, dx - 18, dy - 10, dw + 36, 2, ColorMul(_corruptPurple, 0.7f));
-                FillRect(sb, dx - 18, dy + dh + 8, dw + 36, 2, ColorMul(_emeraldColor, 0.7f));
+
+                int dy;
+                if (inGameSettings)
+                {
+                    // Place snugly right above the blue "Settings Menu" panel header
+                    float panelTop = Main.screenHeight * 0.5f - 230f;
+                    dy = Math.Max(6, (int)(panelTop - dh + 38f));
+                }
+                else
+                {
+                    // Large floating transparent logo centered cleanly above Single Player / Connecting text
+                    float targetCenterY = Main.screenHeight <= 760 ? 124f : 142f;
+                    dy = Math.Max(8, (int)(targetCenterY - dh * 0.5f));
+                }
+
+                // Pure alpha transparency — NO dark rectangle or border bars behind the logo!
                 object rect = _rectCtor.Invoke(new object[] { dx, dy, dw, dh });
                 DrawAnimatedTex(sb, _customLogoTex, rect, f, srcW, srcH, LogoFrameCount);
             }
             else if (!string.IsNullOrEmpty(LogoText))
             {
                 object font = FontStyle == "compact" ? _subFont : _titleFont;
-                float scale = FontStyle == "bold" ? 1.15f : FontStyle == "classic" ? 0.92f : FontStyle == "compact" ? 1.85f : 1.0f;
+                if (font == null) return;
+                float baseScale = FontStyle == "bold" ? 1.55f : FontStyle == "classic" ? 1.25f : FontStyle == "compact" ? 2.4f : 1.38f;
+                float scale = inGameSettings ? baseScale * 0.72f : baseScale;
                 Measure(font, LogoText, out float lw, out float lh);
                 float dw = lw * scale;
                 float dh = lh * scale;
                 float dx = Main.screenWidth * 0.5f - dw * 0.5f;
-                float dy = 52f;
-                FillRect(sb, (int)dx - 28, (int)dy - 12, (int)dw + 56, (int)dh + 22, _colorCtor.Invoke(new object[] { 6, 10, 18, 218 }));
-                FillRect(sb, (int)dx - 28, (int)dy + (int)dh + 8, (int)dw + 56, 3, ColorLerp(_goldColor, _emeraldColor, 0.45f));
+                float dy = inGameSettings
+                    ? Math.Max(12f, Main.screenHeight * 0.5f - 230f - dh + 30f)
+                    : Math.Max(18f, (Main.screenHeight <= 760 ? 124f : 142f) - dh * 0.5f);
                 DrawText(sb, font, LogoText, dx, dy, _goldColor, scale);
             }
         }
