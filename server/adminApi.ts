@@ -13,6 +13,7 @@ import { SERVER_PRESETS, getPresetById } from './presets.ts';
 import { proxyTShockRequest, syncRemoteServerState, validateRemoteUrl } from './remoteProxy.ts';
 import { processManager } from './processManager.ts';
 import { playitManager } from './playitManager.ts';
+import { ensureDotnetMajorInstalled } from './updater.ts';
 import { createDesktopRoutes } from './desktopRoutes.ts';
 import {
   createStudioSession,
@@ -372,6 +373,17 @@ export function createAdminApiRouter() {
       }
     }
     if (action === 'start') {
+      if (server.engine === 'tmodloader' && !processManager.findDotnetExecutable(8)) {
+        server.addLog('info', 'Runtime', 'Installing missing .NET 8.0 runtime automatically...');
+        const installedDotnet = await ensureDotnetMajorInstalled(8);
+        if (!installedDotnet) {
+          const msg = 'Could not automatically install the required .NET 8.0 runtime for tModLoader.';
+          server.addLog('error', 'Runtime', msg);
+          appStore.scheduleSave();
+          return res.status(500).json({ error: msg, server: server.toDetail() });
+        }
+        server.addLog('info', 'Runtime', `.NET 8.0 runtime ready at ${installedDotnet}.`);
+      }
       const result = processManager.start(server);
       if (!result.ok) {
         server.addLog('error', 'Power', result.error || 'Could not start server.');
@@ -401,7 +413,11 @@ export function createAdminApiRouter() {
       }
     } else if (action === 'restart') {
       if (processManager.isRunning(server.id)) {
-        void processManager.stop(server, 8000, false).then(() => {
+        void processManager.stop(server, 8000, false).then(async () => {
+          if (server.engine === 'tmodloader' && !processManager.findDotnetExecutable(8)) {
+            server.addLog('info', 'Runtime', 'Installing missing .NET 8.0 runtime automatically...');
+            await ensureDotnetMajorInstalled(8);
+          }
           const result = processManager.start(server);
           if (result.ok) {
             server.addLog('info', 'Power', `Restarted server (PID ${result.pid}).`);
@@ -411,6 +427,10 @@ export function createAdminApiRouter() {
           appStore.scheduleSave();
         });
         return res.status(202).json({ status: 'restarting', server: server.toDetail() });
+      }
+      if (server.engine === 'tmodloader' && !processManager.findDotnetExecutable(8)) {
+        server.addLog('info', 'Runtime', 'Installing missing .NET 8.0 runtime automatically...');
+        await ensureDotnetMajorInstalled(8);
       }
       const result = processManager.start(server);
       if (!result.ok) {

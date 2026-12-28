@@ -106,19 +106,46 @@ class ProcessManager extends EventEmitter {
       .map((p) => p.serverId);
   }
 
-  findDotnetExecutable(): string | null {
-    const portableExe = path.join(getDotnetDir(), process.platform === 'win32' ? 'dotnet.exe' : 'dotnet');
-    if (fs.existsSync(portableExe)) return portableExe;
+  private hasDotnetMajor(dotnetRoot: string, major: number): boolean {
+    try {
+      const sharedDir = path.join(dotnetRoot, 'shared', 'Microsoft.NETCore.App');
+      if (!fs.existsSync(sharedDir)) return false;
+      return fs.readdirSync(sharedDir).some((entry) => entry.startsWith(`${major}.`));
+    } catch {
+      return false;
+    }
+  }
 
-    const tmlDotnet = path.join(
-      getEngineDir('tmodloader'),
-      'dotnet',
-      process.platform === 'win32' ? 'dotnet.exe' : 'dotnet'
-    );
-    if (fs.existsSync(tmlDotnet)) return tmlDotnet;
+  findDotnetExecutable(requiredMajor?: number): string | null {
+    const exeName = process.platform === 'win32' ? 'dotnet.exe' : 'dotnet';
+    const candidates: string[] = [
+      getDotnetDir(),
+      path.join(getEngineDir('tmodloader'), 'dotnet'),
+    ];
+    if (process.platform === 'win32') {
+      candidates.push(
+        'C:\\Program Files (x86)\\Steam\\steamapps\\common\\tModLoader\\dotnet',
+        'C:\\Program Files\\Steam\\steamapps\\common\\tModLoader\\dotnet',
+        'D:\\SteamLibrary\\steamapps\\common\\tModLoader\\dotnet',
+        'E:\\SteamLibrary\\steamapps\\common\\tModLoader\\dotnet',
+        'C:\\Program Files\\dotnet'
+      );
+    }
 
-    const winDefault = 'C:\\Program Files\\dotnet\\dotnet.exe';
-    if (process.platform === 'win32' && fs.existsSync(winDefault)) return winDefault;
+    if (requiredMajor) {
+      for (const root of candidates) {
+        const exe = path.join(root, exeName);
+        if (fs.existsSync(exe) && this.hasDotnetMajor(root, requiredMajor)) {
+          return exe;
+        }
+      }
+      return null;
+    }
+
+    for (const root of candidates) {
+      const exe = path.join(root, exeName);
+      if (fs.existsSync(exe)) return exe;
+    }
     return null;
   }
 
@@ -140,7 +167,7 @@ class ProcessManager extends EventEmitter {
       const exe = path.join(dir, process.platform === 'win32' ? 'TShock.Server.exe' : 'TShock.Server');
       if (fs.existsSync(exe)) return { cmd: exe, args: [], cwd: dir };
       const dll = path.join(dir, 'TShock.Server.dll');
-      const dotnet = this.findDotnetExecutable() || 'dotnet';
+      const dotnet = this.findDotnetExecutable(9) || this.findDotnetExecutable(8) || this.findDotnetExecutable() || 'dotnet';
       if (fs.existsSync(dll)) return { cmd: dotnet, args: [dll], cwd: dir };
       return null;
     }
@@ -148,9 +175,11 @@ class ProcessManager extends EventEmitter {
     const dir = getEngineDir('tmodloader');
     const dll = path.join(dir, 'tModLoader.dll');
     if (!fs.existsSync(dll)) return null;
-    const bundledDotnet = path.join(dir, 'dotnet', process.platform === 'win32' ? 'dotnet.exe' : 'dotnet');
-    const dotnet = fs.existsSync(bundledDotnet) ? bundledDotnet : this.findDotnetExecutable() || 'dotnet';
-    return { cmd: dotnet, args: [dll, '-server'], cwd: dir };
+    // tModLoader 1.4.4.9 requires Microsoft.NETCore.App 8.0.x
+    const dotnet8 = this.findDotnetExecutable(8);
+    if (dotnet8) return { cmd: dotnet8, args: [dll, '-server'], cwd: dir };
+    const fallback = this.findDotnetExecutable() || 'dotnet';
+    return { cmd: fallback, args: [dll, '-server'], cwd: dir };
   }
 
   private writeServerConfigFiles(server: ServerInstance, serverDir: string) {
@@ -290,8 +319,11 @@ class ProcessManager extends EventEmitter {
       }
     }
 
-    const dotnetRoot = getDotnetDir();
     const env: NodeJS.ProcessEnv = { ...process.env };
+    // Always point DOTNET_ROOT to the exact runtime directory selected for this server
+    // so dotnet never gets redirected to a folder containing only a different major version (e.g. .NET 9 vs .NET 8).
+    const cmdIsDotnet = /^dotnet(\.exe)?$/i.test(path.basename(spec.cmd));
+    const dotnetRoot = cmdIsDotnet && path.isAbsolute(spec.cmd) ? path.dirname(spec.cmd) : getDotnetDir();
     if (fs.existsSync(path.join(dotnetRoot, process.platform === 'win32' ? 'dotnet.exe' : 'dotnet'))) {
       env.DOTNET_ROOT = dotnetRoot;
       env.PATH = `${dotnetRoot}${path.delimiter}${env.PATH || ''}`;

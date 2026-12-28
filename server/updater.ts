@@ -285,44 +285,189 @@ export async function checkAppRelease(currentVersion: string, force = false): Pr
   }
 }
 
-export function startDotnetInstallJob(version = '9.0.4'): Promise<string> {
-  const dotnetDir = getDotnetDir();
-  const job = jobManager.create('dotnet-install', `Install .NET ${version} Runtime`, { version });
-
-  (async () => {
+export function findBundledDotnetZip(major = 8): string | null {
+  const dirs = [
+    typeof (process as any).resourcesPath === 'string' ? path.join((process as any).resourcesPath, 'deps') : '',
+    path.join(path.dirname(process.execPath), 'resources', 'deps'),
+    path.join(process.cwd(), 'build', 'deps'),
+  ].filter(Boolean);
+  const re = new RegExp(`^dotnet-runtime-${major}\\.\\d+\\.\\d+-win-x64\\.zip$`, 'i');
+  for (const dir of dirs) {
     try {
-      const url = `https://dotnetcli.azureedge.net/dotnet/Runtime/${version}/dotnet-runtime-${version}-win-x64.zip`;
-      const zipPath = path.join(getUpdatesDir(), `dotnet-${version}.zip`);
+      if (!fs.existsSync(dir)) continue;
+      const match = fs.readdirSync(dir).find((f) => re.test(f));
+      if (match) return path.join(dir, match);
+    } catch {}
+  }
+  return null;
+}
 
-      job.update({ phase: `Downloading .NET ${version} runtime...`, percent: 2 });
-      await downloadFileWithProgress(url, zipPath, {
-        signal: job.signal,
-        onProgress: (p) => {
-          job.update({
-            phase: `Downloading .NET ${version}...`,
-            percent: p.percent * 0.75,
-            bytesDone: p.bytesDone,
-            bytesTotal: p.bytesTotal,
-            speedBps: p.speedBps,
-            etaSeconds: p.etaSeconds,
-            currentItem: `dotnet-runtime-${version}-win-x64.zip`,
-          });
-        },
+async function resolveLatestDotnetDownload(major = 8): Promise<{ version: string; url: string }> {
+  const fallback =
+    major === 8
+      ? {
+          version: '8.0.34',
+          url: 'https://builds.dotnet.microsoft.com/dotnet/Runtime/8.0.34/dotnet-runtime-8.0.34-win-x64.zip',
+        }
+      : {
+          version: '9.0.4',
+          url: 'https://dotnetcli.azureedge.net/dotnet/Runtime/9.0.4/dotnet-runtime-9.0.4-win-x64.zip',
+        };
+  try {
+    const res = await fetch(`https://dotnetcli.blob.core.windows.net/dotnet/release-metadata/${major}.0/releases.json`, {
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return fallback;
+    const meta: any = await res.json();
+    const latest = String(meta?.['latest-runtime'] || '').trim();
+    const rel = Array.isArray(meta?.releases) ? meta.releases.find((r: any) => r?.['release-version'] === latest) : null;
+    const files: any[] = Array.isArray(rel?.runtime?.files) ? rel.runtime.files : [];
+    const winZip = files.find((f) => f?.rid === 'win-x64' && /^dotnet-runtime-.*\.zip$/i.test(String(f?.name || '')));
+    if (latest && winZip?.url) return { version: latest, url: String(winZip.url) };
+  } catch {}
+  return fallback;
+}
+
+let activeDotnetEnsure: Promise<string | null> | null = null;
+
+export async function ensureDotnetMajorInstalled(major = 8): Promise<string | null> {
+  const existing = processManager.findDotnetExecutable(major);
+  if (existing) return existing;
+  if (activeDotnetEnsure) return activeDotnetEnsure;
+
+  activeDotnetEnsure = (async () => {
+    const dotnetDir = getDotnetDir();
+    fs.mkdirSync(dotnetDir, { recursive: true });
+    const bundledZip = findBundledDotnetZip(major);
+    const verMatch = bundledZip ? path.basename(bundledZip).match(/dotnet-runtime-(\d+\.\d+\.\d+)/i) : null;
+    const resolved = bundledZip
+      ? { version: verMatch?.[1] || `${major}.0`, url: '' }
+      : await resolveLatestDotnetDownload(major);
+    const job = jobManager.create('dotnet-install', `Install .NET ${resolved.version} Runtime`, {
+      version: resolved.version,
+      bundled: Boolean(bundledZip),
+    });
+
+    try {
+      let zipPath = bundledZip || '';
+      let deleteAfter = false;
+      if (!zipPath) {
+        zipPath = path.join(getUpdatesDir(), `dotnet-${resolved.version}.zip`);
+        deleteAfter = true;
+        job.update({ phase: `Downloading .NET ${resolved.version} runtime...`, percent: 2 });
+        await downloadFileWithProgress(resolved.url, zipPath, {
+          signal: job.signal,
+          onProgress: (p) => {
+            job.update({
+              phase: `Downloading .NET ${resolved.version}...`,
+              percent: p.percent * 0.72,
+              bytesDone: p.bytesDone,
+              bytesTotal: p.bytesTotal,
+              speedBps: p.speedBps,
+              etaSeconds: p.etaSeconds,
+              currentItem: `dotnet-runtime-${resolved.version}-win-x64.zip`,
+            });
+          },
+        });
+      }
+
+      const startPct = bundledZip ? 5 : 74;
+      job.update({
+        phase: bundledZip
+          ? `Installing bundled .NET ${resolved.version} runtime...`
+          : `Extracting .NET ${resolved.version} runtime...`,
+        percent: startPct,
+        speedBps: 0,
+        etaSeconds: null,
       });
-
-      job.update({ phase: 'Extracting .NET runtime...', percent: 76, speedBps: 0, etaSeconds: null });
       await extractZipWithProgress(zipPath, dotnetDir, {
         signal: job.signal,
         onProgress: (info) => {
           job.update({
-            phase: `Extracting runtime (${info.done}/${info.total})`,
-            percent: 76 + info.percent * 0.23,
+            phase: `Extracting .NET ${resolved.version} (${info.done}/${info.total})`,
+            percent: startPct + info.percent * (98 - startPct),
             currentItem: info.current,
           });
         },
       });
 
-      try { fs.unlinkSync(zipPath); } catch {}
+      if (deleteAfter) {
+        try { fs.unlinkSync(zipPath); } catch {}
+      }
+      const versions = readInstalledVersions();
+      versions.dotnet = { version: resolved.version, installedAt: new Date().toISOString() };
+      writeInstalledVersions(versions);
+      job.done(`.NET ${resolved.version} runtime ready.`);
+      return processManager.findDotnetExecutable(major);
+    } catch (err) {
+      job.fail(err);
+      return null;
+    } finally {
+      activeDotnetEnsure = null;
+    }
+  })();
+
+  return activeDotnetEnsure;
+}
+
+export function startDotnetInstallJob(version = '8.0.34'): Promise<string> {
+  const dotnetDir = getDotnetDir();
+  const major = Number.parseInt(version.split('.')[0], 10) || 8;
+  const bundledZip = findBundledDotnetZip(major);
+  const job = jobManager.create('dotnet-install', `Install .NET ${version} Runtime`, { version, bundled: Boolean(bundledZip) });
+
+  (async () => {
+    try {
+      let zipPath = bundledZip || '';
+      let deleteAfter = false;
+      if (!zipPath) {
+        const resolved = version === '8.0.34' || version.endsWith('.0')
+          ? await resolveLatestDotnetDownload(major)
+          : {
+              version,
+              url: `https://builds.dotnet.microsoft.com/dotnet/Runtime/${version}/dotnet-runtime-${version}-win-x64.zip`,
+            };
+        zipPath = path.join(getUpdatesDir(), `dotnet-${resolved.version}.zip`);
+        deleteAfter = true;
+
+        job.update({ phase: `Downloading .NET ${resolved.version} runtime...`, percent: 2 });
+        await downloadFileWithProgress(resolved.url, zipPath, {
+          signal: job.signal,
+          onProgress: (p) => {
+            job.update({
+              phase: `Downloading .NET ${resolved.version}...`,
+              percent: p.percent * 0.75,
+              bytesDone: p.bytesDone,
+              bytesTotal: p.bytesTotal,
+              speedBps: p.speedBps,
+              etaSeconds: p.etaSeconds,
+              currentItem: `dotnet-runtime-${resolved.version}-win-x64.zip`,
+            });
+          },
+        });
+      }
+
+      const startPct = bundledZip ? 5 : 76;
+      job.update({
+        phase: bundledZip ? `Installing bundled .NET ${version} runtime...` : 'Extracting .NET runtime...',
+        percent: startPct,
+        speedBps: 0,
+        etaSeconds: null,
+      });
+      await extractZipWithProgress(zipPath, dotnetDir, {
+        signal: job.signal,
+        onProgress: (info) => {
+          job.update({
+            phase: `Extracting runtime (${info.done}/${info.total})`,
+            percent: startPct + info.percent * (98 - startPct),
+            currentItem: info.current,
+          });
+        },
+      });
+
+      if (deleteAfter) {
+        try { fs.unlinkSync(zipPath); } catch {}
+      }
       const versions = readInstalledVersions();
       versions.dotnet = { version, installedAt: new Date().toISOString() };
       writeInstalledVersions(versions);

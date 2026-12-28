@@ -250,7 +250,7 @@ export function createDesktopRoutes() {
 
   router.post('/updates/dotnet/install', async (req, res) => {
     try {
-      const version = String(req.body?.version || '9.0.4').trim();
+      const version = String(req.body?.version || '8.0.34').trim();
       const jobId = await startDotnetInstallJob(version);
       res.status(202).json({ jobId });
     } catch (err: any) {
